@@ -30,13 +30,10 @@ def format_when_with_reminder(date: str, time: str) -> str:
 
 def execute_url(url: str) -> None:
     """Execute a Things URL without bringing Things to the foreground."""
-    try:
-        subprocess.run([
-            'osascript', '-e',
-            f'do shell script "open -g \\"{url}\\""'
-        ], check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError:
-        subprocess.run(['open', '-g', url], check=True)
+    # Pass the URL as an argv entry so no shell or AppleScript ever parses it.
+    # Output is captured so nothing leaks onto stdout, which carries the MCP
+    # protocol in stdio mode.
+    subprocess.run(['open', '-g', url], check=True, capture_output=True, text=True)
 
 
 def _applescript_escape(s: str) -> str:

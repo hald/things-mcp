@@ -52,7 +52,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
 
 2. **src/things_mcp/url_scheme.py** - Things URL scheme + AppleScript implementation
    - Constructs Things URLs for various operations
-   - Uses shell script with `open -g` to execute URLs without bringing Things to foreground
+   - Runs URLs with `open -g` (argv list, no shell) so Things stays in the background
    - Handles authentication tokens for update operations
    - `add_area`/`update_area` use AppleScript (`osascript`) because the Things URL scheme has no area commands.
    - To prevent injection, all user-supplied strings are escaped (`\` then `"`) before being embedded in the AppleScript string literal.
