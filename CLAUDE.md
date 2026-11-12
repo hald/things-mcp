@@ -68,6 +68,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
    - **test_url_scheme.py** - Tests for URL construction
    - **test_formatters.py** - Tests for data formatting
    - **test_things_server.py** - Tests for server tools (incl. pagination + structured-content shape)
+   - **test_tool_annotations.py** - Every tool has a title and the expected read/create/edit hints
    - **test_things_server_headings.py** - Tests for heading functionality
    - **test_someday_filtering.py** - Tests for Someday project filtering
    - **test_mcp_server_filtering.py** - Integration tests for MCP server filtering

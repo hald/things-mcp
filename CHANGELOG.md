@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- **Tool Titles and Annotations**: Every tool now has a human-readable title (e.g. "Create To-Do", "Find Items", "Edit Project", following the names of Things' own Shortcuts actions) and MCP behavior hints: `readOnlyHint` on the 17 read tools, `destructiveHint` on the update tools, and `openWorldHint: false` throughout. Clients such as Claude now show "Create To-Do" instead of `add_todo`, and can group read-only tools apart from ones that change data.
+
 ### Bug fixes
 
 - **Updates No Longer Report False Success Without an Auth Token**: Things ignores `update` and `update-project` URLs that lack the auth token. `update_todo` and `update_project` used to send them anyway and report "Updated…". They now stop before sending and say how to enable the token, as `bulk_update_todos` already did. All three share one check, which also catches a token that can't be read at all, and one message. The bulk message no longer names a `THINGS_AUTH_TOKEN` setting that doesn't exist.
