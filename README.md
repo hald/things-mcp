@@ -2,7 +2,7 @@
 
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 
-This server leverages the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/). 
+This server uses the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/).
 
 ## Support the Project
 
@@ -172,7 +172,7 @@ The list/search read tools (`get-inbox`, `get-today`, `get-upcoming`, `get-anyti
 - `limit` - Maximum number of items to return (default: all; `get-logbook` defaults to 50)
 - `offset` - Number of items to skip from the start (default: 0)
 
-When neither is set, output is unchanged. When set, a `Showing X-Y of Z items` header is prepended so you know how much more there is. An `offset` past the end is reported distinctly from an empty result.
+When neither is set, the full list comes back with no header. When set, a `Showing X-Y of Z items` header is prepended so you know how much more there is. An `offset` past the end is reported distinctly from an empty result.
 
 These same read tools also return **structured content** alongside the human-readable text: MCP clients receive the raw item dicts plus `count`/`total`/`offset`/`limit` under `structured_content`, so data can be consumed programmatically without parsing the formatted text.
 
@@ -248,7 +248,7 @@ If it's not working:
 
 ### Running Tests
 
-The project includes a comprehensive unit test suite for the URL scheme and formatter modules.
+The unit tests cover the URL scheme, the formatters and the server tools. They mock Things.py and shell calls, so they run without Things installed.
 
 ```bash
 # Install test dependencies
@@ -285,8 +285,11 @@ things-mcp/
 │   └── formatters.py    # Data formatting utilities
 ├── tests/               # Unit tests
 │   ├── conftest.py      # Test fixtures and configuration
+│   ├── _helpers.py      # tool_text(): reads the text channel of a tool result
 │   ├── test_url_scheme.py
 │   ├── test_formatters.py
+│   ├── test_things_server.py
+│   ├── test_things_server_headings.py
 │   ├── test_someday_filtering.py
 │   └── test_mcp_server_filtering.py
 ├── docs/                # Documentation
@@ -294,8 +297,7 @@ things-mcp/
 ├── manifest.json        # MCPB package manifest
 ├── build_mcpb.sh        # MCPB package build script
 ├── pyproject.toml       # Project dependencies, build config, and pytest config
-├── .env.example         # Sample environment configuration
-└── run.sh               # Convenience runner script
+└── .env.example         # Sample environment configuration
 ```
 
 ### HTTP Transport
