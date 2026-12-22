@@ -9,12 +9,6 @@ This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction
 
 This server uses the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/).
 
-## Support the Project
-
-If you find this project helpful, consider supporting its development:
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/haldick)
-
 ## Features
 
 - Access to all major Things lists (Inbox, Today, Upcoming, etc.)
