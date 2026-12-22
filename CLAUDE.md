@@ -85,7 +85,13 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
 
 ## Things URL Scheme Authentication
 
-For update operations, the server automatically fetches and includes the auth-token from things.py. This allows updating existing items without user intervention.
+Update commands need the auth token, which the server reads from the Things database with `things.token()`. Get it through `url_scheme.require_auth_token()`, which raises `AuthTokenUnavailable` when the token is missing or can't be read. Things ignores an update without the token and the URL handoff can't detect that, so update tools catch the exception and return its message instead of sending the URL.
+
+## References
+
+- Things URL scheme: https://culturedcode.com/things/support/articles/2803573/
+- Things AppleScript guide: https://culturedcode.com/things/support/articles/4562654/
+- The AppleScript dictionary the app ships with, which defines every class, property and command (for example `area` inherits `id` and `name` from `list`): `/Applications/Things3.app/Contents/Resources/Things.sdef`
 
 ## Adding or Changing Tools
 

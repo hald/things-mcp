@@ -755,24 +755,27 @@ async def update_todo(
         prepend_checklist_items: Add these items to the start of the existing checklist
         append_checklist_items: Add these items to the end of the existing checklist
     """
-    url = url_scheme.update_todo(
-        id=id,
-        title=title,
-        notes=notes,
-        when=when,
-        deadline=deadline,
-        tags=tags,
-        add_tags=add_tags,
-        completed=completed,
-        canceled=canceled,
-        list=list,
-        list_id=list_id,
-        heading=heading,
-        heading_id=heading_id,
-        checklist_items=checklist_items,
-        prepend_checklist_items=prepend_checklist_items,
-        append_checklist_items=append_checklist_items,
-    )
+    try:
+        url = url_scheme.update_todo(
+            id=id,
+            title=title,
+            notes=notes,
+            when=when,
+            deadline=deadline,
+            tags=tags,
+            add_tags=add_tags,
+            completed=completed,
+            canceled=canceled,
+            list=list,
+            list_id=list_id,
+            heading=heading,
+            heading_id=heading_id,
+            checklist_items=checklist_items,
+            prepend_checklist_items=prepend_checklist_items,
+            append_checklist_items=append_checklist_items,
+        )
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
     url_scheme.execute_url(url)
     return f"Updated todo with ID: {id}"
 
@@ -842,12 +845,10 @@ async def bulk_update_todos(
     if not attributes:
         return "No changes specified — pass at least one attribute (list, tags, when, …)."
 
-    token = things.token()
-    if not token:
-        return (
-            "THINGS_AUTH_TOKEN not configured. Bulk updates require it. "
-            "Enable in Things → Settings → General → Manage."
-        )
+    try:
+        token = url_scheme.require_auth_token()
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
 
     payload = [
         {"type": "to-do", "operation": "update", "id": uid, "attributes": attributes}
@@ -881,16 +882,19 @@ async def update_project(
         completed: Mark as completed
         canceled: Mark as canceled
     """
-    url = url_scheme.update_project(
-        id=id,
-        title=title,
-        notes=notes,
-        when=when,
-        deadline=deadline,
-        tags=tags,
-        completed=completed,
-        canceled=canceled
-    )
+    try:
+        url = url_scheme.update_project(
+            id=id,
+            title=title,
+            notes=notes,
+            when=when,
+            deadline=deadline,
+            tags=tags,
+            completed=completed,
+            canceled=canceled
+        )
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
     url_scheme.execute_url(url)
     return f"Updated project with ID: {id}"
 

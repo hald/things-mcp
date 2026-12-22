@@ -106,14 +106,41 @@ def update_area(area_id: str, title: Optional[str] = None,
     )
 
 
+AUTH_TOKEN_UNAVAILABLE = (
+    "Things URL auth token unavailable. Enable it in Things → Settings → "
+    "General → Enable Things URLs → Manage, then retry."
+)
+
+
+class AuthTokenUnavailable(Exception):
+    """The Things URL scheme auth token is missing or could not be read."""
+
+
+def require_auth_token() -> str:
+    """Return the Things URL scheme auth token, or raise AuthTokenUnavailable.
+
+    Things ignores update commands that lack the token, and the URL handoff
+    cannot detect that, so callers must stop before sending.
+    """
+    try:
+        token = things.token()
+    except Exception as e:
+        raise AuthTokenUnavailable(AUTH_TOKEN_UNAVAILABLE) from e
+    if not token:
+        raise AuthTokenUnavailable(AUTH_TOKEN_UNAVAILABLE)
+    return token
+
+
 def construct_url(command: str, params: Dict[str, Any]) -> str:
-    """Construct a Things URL from command and parameters."""
+    """Construct a Things URL from command and parameters.
+
+    Raises AuthTokenUnavailable for update commands when there is no token.
+    """
     url = f"things:///{command}"
+    params = dict(params)
 
     if command in ['update', 'update-project']:
-        token = things.token()
-        if token:
-            params['auth-token'] = token
+        params['auth-token'] = require_auth_token()
 
     if params:
         encoded_params = []

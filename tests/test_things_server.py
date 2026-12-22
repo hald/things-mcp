@@ -7,8 +7,9 @@ from tests._helpers import tool_text
 from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
-    bulk_update_todos,
+    bulk_update_todos, update_todo, update_project,
 )
+from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
 
 @pytest.mark.asyncio
@@ -466,9 +467,45 @@ async def test_bulk_update_todos_no_changes(mocker):
 @pytest.mark.asyncio
 async def test_bulk_update_todos_missing_token(mocker):
     mocker.patch('things.token', return_value=None)
-    mocker.patch('things_mcp.server.url_scheme.execute_url')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
     result = await bulk_update_todos(ids=["u1"], list="Shopping")
-    assert "THINGS_AUTH_TOKEN" in result
+    assert result == AUTH_TOKEN_UNAVAILABLE
+    mock_execute.assert_not_called()
+
+
+# --- auth token missing on single updates -------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_patch", [
+    {"return_value": None},
+    {"return_value": ""},
+    {"side_effect": IndexError("no settings row")},
+], ids=["none", "empty", "raises"])
+@pytest.mark.parametrize("tool, kwargs", [
+    (update_todo, {"id": "u1", "title": "New"}),
+    (update_project, {"id": "p1", "title": "New"}),
+    (bulk_update_todos, {"ids": ["u1"], "list": "Shopping"}),
+], ids=["update_todo", "update_project", "bulk_update_todos"])
+async def test_update_tools_stop_without_auth_token(mocker, tool, kwargs, token_patch):
+    """Without a token Things ignores the update, so the tool must not send it or claim success."""
+    mocker.patch('things.token', **token_patch)
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await tool(**kwargs)
+
+    assert result == AUTH_TOKEN_UNAVAILABLE
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_sends_token_when_present(mocker):
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_todo(id="u1", title="New")
+
+    assert result == "Updated todo with ID: u1"
+    assert "auth-token=tok" in mock_execute.call_args[0][0]
 
 
 @pytest.mark.asyncio

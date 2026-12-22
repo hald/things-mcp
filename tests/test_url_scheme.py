@@ -6,7 +6,7 @@ import urllib.parse
 from things_mcp.url_scheme import (
     execute_url, construct_url, add_todo, add_project, add_area, update_area,
     update_todo, update_project, show, search, format_when_with_reminder,
-    json_command,
+    json_command, AuthTokenUnavailable,
 )
 
 
@@ -176,6 +176,30 @@ class TestConstructUrl:
         url = construct_url("update-project", params)
         assert "title=Example%202%2F13%20project%20title" in url
         assert "2/13" not in url
+
+    @patch('things.token', return_value=None)
+    def test_construct_url_update_without_token_raises(self, mock_token):
+        """Things ignores updates without auth-token, so building one must fail loudly."""
+        for command in ("update", "update-project"):
+            with pytest.raises(AuthTokenUnavailable):
+                construct_url(command, {"id": "123"})
+
+    @patch('things.token', side_effect=IndexError("no settings row"))
+    def test_construct_url_update_token_read_error_raises(self, mock_token):
+        with pytest.raises(AuthTokenUnavailable) as exc:
+            construct_url("update", {"id": "123"})
+        assert isinstance(exc.value.__cause__, IndexError)
+
+    @patch('things.token', return_value=None)
+    def test_construct_url_non_update_needs_no_token(self, mock_token):
+        assert construct_url("add", {"title": "T"}) == "things:///add?title=T"
+        mock_token.assert_not_called()
+
+    @patch('things.token', return_value="secret")
+    def test_construct_url_does_not_mutate_params(self, mock_token):
+        params = {"id": "123"}
+        construct_url("update", params)
+        assert params == {"id": "123"}
 
     @patch('things.token')
     def test_construct_url_auth_token_update(self, mock_token):
