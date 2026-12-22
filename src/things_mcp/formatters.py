@@ -1,8 +1,46 @@
-import logging
-import things
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
+import things
+
+# Set by lookup_cache(): memoizes things.get() for the length of one tool call,
+# so a page of todos sharing a project or area fetches it once.
+_get_cache: ContextVar = ContextVar('_get_cache', default=None)
+
+
+@contextmanager
+def lookup_cache():
+    """Memoize things.get() lookups made inside this block."""
+    token = _get_cache.set({})
+    try:
+        yield
+    finally:
+        _get_cache.reset(token)
+
+
+def _get(uuid):
+    """things.get(uuid), memoized inside lookup_cache(). Exceptions are not cached."""
+    cache = _get_cache.get()
+    if cache is None:
+        return things.get(uuid)
+    if uuid not in cache:
+        cache[uuid] = things.get(uuid)
+    return cache[uuid]
+
+
+def _safe_get(uuid):
+    """Fetch an item by uuid, or None if the uuid is empty or the lookup fails."""
+    if not uuid:
+        return None
+    try:
+        return _get(uuid)
+    except Exception:
+        return None
+
+
+def _title(obj):
+    return obj['title'] if obj and obj.get('title') else None
 
 
 def _calculate_age(date_str: str) -> str:
@@ -40,26 +78,29 @@ def _calculate_age(date_str: str) -> str:
 
 
 def _lookup_title(uuid):
-    """Fetch an item by uuid and return its title, or None if missing/broken.
+    """Fetch an item by uuid and return its title, or None if missing/broken."""
+    return _title(_safe_get(uuid))
 
-    Wraps the things.get + try/except + None check pattern used to display
-    parent project, area, and heading titles next to a task.
+
+def _resolve_parent_project(todo):
+    """Return a todo's project, or None.
+
+    A todo under a heading may have no project field of its own; its project
+    is the heading's project.
     """
-    if not uuid:
-        return None
-    try:
-        obj = things.get(uuid)
-    except Exception:
-        return None
-    return obj['title'] if obj and obj.get('title') else None
+    if todo.get('project'):
+        return _safe_get(todo['project'])
+    if todo.get('heading'):
+        heading = _safe_get(todo['heading'])
+        if heading and heading.get('project'):
+            return _safe_get(heading['project'])
+    return None
 
 
 def _append_timestamps(text: str, item: dict) -> str:
     """Append 'Created/Age' and 'Modified/Last modified' lines if present.
 
-    Both blocks were duplicated across format_todo / format_project /
-    format_area / format_heading with the same try/except shape. Centralise
-    here so the four formatters stay in lock-step.
+    Shared by format_todo, format_project, format_area and format_heading.
     """
     if item.get('created'):
         text += f"\nCreated: {item['created']}"
@@ -85,23 +126,8 @@ def format_todo(todo: dict) -> str:
     if todo.get('status'):
         todo_text += f"\nStatus: {todo['status']}"
 
-    # Look up parent project once (used for both List status and Project display).
-    # For heading-level tasks without a project field, resolve heading -> project.
-    parent_project = None
-    if todo.get('project'):
-        try:
-            parent_project = things.get(todo['project'])
-        except Exception:
-            pass
-    elif todo.get('heading'):
-        try:
-            heading_obj = things.get(todo['heading'])
-            if heading_obj and heading_obj.get('project'):
-                parent_project = things.get(heading_obj['project'])
-        except Exception:
-            pass
+    parent_project = _resolve_parent_project(todo)
 
-    # Start/list location with Someday inheritance from the parent project.
     if todo.get('start'):
         effective_start = todo['start']
         if effective_start != 'Someday' and parent_project and parent_project.get('start') == 'Someday':
@@ -163,7 +189,6 @@ def format_project(project: dict, include_items: bool = False) -> str:
 
     project_text = _append_timestamps(project_text, project)
 
-    # Always show headings for projects.
     headings = things.tasks(type='heading', project=project['uuid'])
     if headings:
         project_text += "\n\nHeadings:"
@@ -228,11 +253,9 @@ def format_tag(tag: dict, include_items: bool = False) -> str:
 def format_heading(heading: dict, include_items: bool = False) -> str:
     """Helper function to format a single heading."""
     heading_text = f"Title: {heading['title']}\nUUID: {heading['uuid']}"
-    heading_text += f"\nType: heading"
+    heading_text += "\nType: heading"
 
     if heading.get('project'):
-        # Prefer the inlined project_title if things-py already provided it,
-        # otherwise fall back to a fresh lookup.
         project_title = heading.get('project_title') or _lookup_title(heading.get('project'))
         if project_title:
             heading_text += f"\nProject: {project_title}"

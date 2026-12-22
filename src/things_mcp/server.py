@@ -1,3 +1,4 @@
+from collections import Counter
 from typing import List
 import json
 import logging
@@ -7,24 +8,18 @@ from datetime import datetime, timedelta
 import things
 from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
-from .formatters import format_todo, format_project, format_area, format_tag, format_heading
+from .formatters import format_todo, format_project, format_area, format_tag, format_heading, lookup_cache
 from . import url_scheme
 
-# Configure logging
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
 
-# Transport configuration via environment variables
-TRANSPORT = os.environ.get("THINGS_MCP_TRANSPORT", "stdio")  # "stdio" or "http"
+TRANSPORT = os.environ.get("THINGS_MCP_TRANSPORT", "stdio")
 HTTP_HOST = os.environ.get("THINGS_MCP_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("THINGS_MCP_PORT", "8000"))
 
-# Initialize FastMCP server
 mcp = FastMCP("Things")
 
 
-# Build a set of Someday project UUIDs and a mapping of heading UUID -> project UUID
-# for headings that belong to Someday projects.
 def _get_someday_context():
     """Return (someday_project_ids, heading_to_project) for Someday filtering.
 
@@ -37,15 +32,14 @@ def _get_someday_context():
         return set(), {}
     if not someday_project_ids:
         return set(), {}
-    # Build heading -> project mapping for headings inside Someday projects
-    heading_to_project = {}
-    for proj_id in someday_project_ids:
-        try:
-            headings = things.tasks(type='heading', project=proj_id)
-            for h in (headings or []):
-                heading_to_project[h['uuid']] = proj_id
-        except Exception:
-            pass
+    try:
+        headings = things.tasks(type='heading') or []
+    except Exception:
+        headings = []
+    heading_to_project = {
+        h['uuid']: h['project'] for h in headings
+        if h.get('project') in someday_project_ids
+    }
     return someday_project_ids, heading_to_project
 
 
@@ -89,7 +83,6 @@ def _today_fallback():
     return result
 
 
-# Helper function to filter out tasks from Someday projects
 def filter_someday_project_tasks(todos):
     """Filter out tasks that belong to Someday projects.
 
@@ -103,13 +96,14 @@ def filter_someday_project_tasks(todos):
     Returns:
         Filtered list excluding tasks from Someday projects
     """
+    if not todos:
+        return todos
     someday_project_ids, heading_to_project = _get_someday_context()
     if not someday_project_ids:
         return todos
     return [todo for todo in todos if not _is_in_someday_project(todo, someday_project_ids, heading_to_project)]
 
 
-# Pagination helpers
 def _validate_pagination(limit, offset):
     """Return an error string if limit/offset are invalid, else None."""
     if limit is not None and limit <= 0:
@@ -117,6 +111,22 @@ def _validate_pagination(limit, offset):
     if offset < 0:
         return "Error: offset must be zero or a positive integer"
     return None
+
+
+def _page_slice(items, limit, offset):
+    """Return (total, page) for limit/offset pagination of a list.
+
+    An offset past the end gives an empty page.
+    """
+    total = len(items)
+    end = total if limit is None else offset + limit
+    page = [] if offset >= total else items[offset:end]
+    return total, page
+
+
+def _json_safe(items):
+    """Coerce things.py dicts to JSON-safe values (it returns datetime.date objects)."""
+    return json.loads(json.dumps(items, default=str))
 
 
 def _paginate_format(items, formatter, limit, offset, empty_msg, separator="\n\n---\n\n"):
@@ -127,23 +137,20 @@ def _paginate_format(items, formatter, limit, offset, empty_msg, separator="\n\n
     items" header is prepended so the caller knows there is more to fetch.
     """
     items = items or []
-    total = len(items)
-
-    # Fast path: preserve exact legacy output when no pagination requested.
-    if limit is None and offset == 0:
-        if not items:
-            return empty_msg
-        return separator.join(formatter(i) for i in items)
+    total, page = _page_slice(items, limit, offset)
 
     if total == 0:
         return empty_msg
-    if offset >= total:
+    if limit is None and offset == 0:
+        header = ""
+    elif offset >= total:
         return f"Showing 0 of {total} items (offset {offset} is past the end)"
+    else:
+        header = f"Showing {offset + 1}-{offset + len(page)} of {total} items\n\n"
 
-    end = total if limit is None else offset + limit
-    page = items[offset:end]
-    header = f"Showing {offset + 1}-{offset + len(page)} of {total} items\n\n"
-    return header + separator.join(formatter(i) for i in page)
+    # The only place formatters run, so the only place the lookup cache is entered.
+    with lookup_cache():
+        return header + separator.join(formatter(i) for i in page)
 
 
 def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n---\n\n"):
@@ -158,16 +165,8 @@ def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n
     scrape the prose.
     """
     text = _paginate_format(items, formatter, limit, offset, empty_msg, separator)
-    items = items or []
-    total = len(items)
-    end = total if limit is None else offset + limit
-    page = [] if offset >= total else items[offset:end]
-    # structured_content carries the same data the text renders — the full
-    # item dicts (including nested checklist / sub-items). things.py dicts
-    # contain datetime.date objects, which aren't JSON serializable, so coerce
-    # the payload to JSON-safe primitives. Use `limit` to bound large lists;
-    # it shrinks both channels together.
-    safe_items = json.loads(json.dumps(page, default=str))
+    total, page = _page_slice(items or [], limit, offset)
+    safe_items = _json_safe(page)
     structured = {
         "items": safe_items,
         "count": len(safe_items),
@@ -184,7 +183,6 @@ def _error_result(msg):
     return ToolResult(content=msg, structured_content={"error": msg})
 
 
-# List view tools
 @mcp.tool
 async def get_inbox(limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos from Inbox
@@ -214,7 +212,6 @@ async def get_today(limit: int = None, offset: int = 0) -> ToolResult:
         todos = things.today(include_items=True)
     except TypeError:
         todos = _today_fallback()
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
@@ -230,7 +227,6 @@ async def get_upcoming(limit: int = None, offset: int = 0) -> ToolResult:
     if err:
         return _error_result(err)
     todos = things.upcoming(include_items=True)
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
@@ -246,7 +242,6 @@ async def get_anytime(limit: int = None, offset: int = 0) -> ToolResult:
     if err:
         return _error_result(err)
     todos = things.anytime(include_items=True)
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
@@ -287,6 +282,13 @@ def _parse_logbook_period(period: str):
     return timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
 
 
+def _invalid_period_error(period, first_example):
+    return _error_result(
+        f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
+        f"e.g. '{first_example}', '2w', '3m', '1y'."
+    )
+
+
 def _item_datetime(todo, key):
     """Parse a todo's local-time date field (e.g. 'stop_date', 'created') into a
     naive datetime, or None if absent/unparseable."""
@@ -297,11 +299,6 @@ def _item_datetime(todo, key):
         return datetime.fromisoformat(str(value).replace(' ', 'T'))
     except ValueError:
         return None
-
-
-def _stop_datetime(todo):
-    """Parse a todo's stop_date into a naive datetime, or None if absent/unparseable."""
-    return _item_datetime(todo, 'stop_date')
 
 
 @mcp.tool
@@ -326,18 +323,19 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
     # completed and canceled tasks, so query both statuses.
     delta = _parse_logbook_period(period)
     if delta is None:
-        return _error_result(
-            f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
-            "e.g. '7d', '2w', '3m', '1y'."
-        )
+        return _invalid_period_error(period, '7d')
 
     cutoff = datetime.now() - delta
+    # things.py compares stop_date as a local date, so this day-level bound
+    # only drops tasks the exact datetime check below would drop anyway.
+    since = f">={cutoff.date().isoformat()}"
     logged = []
     for status in ('completed', 'canceled'):
-        logged.extend(things.tasks(status=status, include_items=True, project=project_uuid) or [])
+        logged.extend(things.tasks(status=status, include_items=True,
+                                   project=project_uuid, stop_date=since) or [])
     in_window = []
     for todo in logged:
-        stopped = _stop_datetime(todo)
+        stopped = _item_datetime(todo, 'stop_date')
         if stopped is not None and stopped >= cutoff:
             in_window.append((stopped, todo))
     in_window.sort(key=lambda pair: pair[0], reverse=True)
@@ -359,7 +357,6 @@ async def get_trash(limit: int = None, offset: int = 0) -> ToolResult:
     todos = things.trash(include_items=True)
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-# Basic operations
 @mcp.tool
 async def get_todos(project_uuid: str = None, include_items: bool = True,
                     limit: int = None, offset: int = 0) -> ToolResult:
@@ -421,7 +418,6 @@ async def get_areas(include_items: bool = False, limit: int = None, offset: int 
         limit, offset, "No areas found"
     )
 
-# Tag operations
 @mcp.tool
 async def get_tags(include_items: bool = False, limit: int = None, offset: int = 0) -> ToolResult:
     """Get all tags
@@ -472,12 +468,14 @@ async def get_tag_usage(only_unused: bool = False) -> str:
     if not tags:
         return "No tags found"
 
-    rows = []
-    for tag in tags:
-        title = tag['title']
-        open_count = len(things.todos(tag=title) or [])
-        all_count = len(things.tasks(tag=title, status=None) or [])
-        rows.append((title, open_count, all_count))
+    open_counts, all_counts = Counter(), Counter()
+    for item in things.tasks(status=None) or []:
+        is_open = item.get('type') == 'to-do' and item.get('status') == 'incomplete'
+        for title in item.get('tags') or []:
+            all_counts[title] += 1
+            if is_open:
+                open_counts[title] += 1
+    rows = [(tag['title'], open_counts[tag['title']], all_counts[tag['title']]) for tag in tags]
 
     if only_unused:
         rows = [r for r in rows if r[2] == 0]
@@ -511,7 +509,6 @@ async def get_headings(project_uuid: str = None, limit: int = None, offset: int 
 
     return _paginate_result(headings, format_heading, limit, offset, "No headings found")
 
-# Search operations
 @mcp.tool
 async def search_todos(query: str, limit: int = None, offset: int = 0) -> ToolResult:
     """Search todos by title or notes
@@ -560,23 +557,9 @@ async def search_advanced(
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    search_params = {}
-    if status:
-        search_params["status"] = status
-    if start_date:
-        search_params["start_date"] = start_date
-    if stop_date:
-        search_params["stop_date"] = stop_date
-    if deadline:
-        search_params["deadline"] = deadline
-    if tag:
-        search_params["tag"] = tag
-    if area:
-        search_params["area"] = area
-    if project:
-        search_params["project"] = project
-    if last:
-        search_params["last"] = last
+    filters = dict(status=status, start_date=start_date, stop_date=stop_date,
+                   deadline=deadline, tag=tag, area=area, project=project, last=last)
+    search_params = {k: v for k, v in filters.items() if v}
 
     if type:
         # Use things.tasks() when type is specified since things.todos()
@@ -586,7 +569,6 @@ async def search_advanced(
         todos = things.todos(include_items=True, **search_params)
     return _paginate_result(todos, format_todo, limit, offset, "No matching todos found")
 
-# Recent items
 @mcp.tool
 async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolResult:
     """Get open (incomplete) items created within a rolling time window, newest first
@@ -601,10 +583,7 @@ async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolRes
         return _error_result(err)
     delta = _parse_logbook_period(period)
     if delta is None:
-        return _error_result(
-            f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
-            "e.g. '1d', '2w', '3m', '1y'."
-        )
+        return _invalid_period_error(period, '1d')
     # things.last() compares the local-time creation date against SQLite's
     # UTC 'now', so its window is skewed by the UTC offset (west of UTC, '1d'
     # misses items from earlier in the day). It also rejects months. Over-fetch
@@ -615,7 +594,6 @@ async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolRes
              if (created := _item_datetime(t, 'created')) is not None and created >= cutoff]
     return _paginate_result(todos, format_todo, limit, offset, f"No items found in the last {period}")
 
-# Things URL Scheme tools
 @mcp.tool
 async def add_todo(
     title: str,

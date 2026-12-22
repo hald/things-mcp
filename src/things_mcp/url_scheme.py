@@ -2,13 +2,12 @@ import json as _json
 import urllib.parse
 import subprocess
 import things
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, List
 
 # When parameter accepted values:
 # - Keywords: "today", "tomorrow", "evening", "anytime", "someday"
 # - Date string: "yyyy-mm-dd" (e.g., "2024-01-15") or natural language ("in 3 days", "next tuesday")
 # - DateTime string: "yyyy-mm-dd@HH:MM" (e.g., "2024-01-15@14:30") - adds a reminder at that time
-# - ISO8601: "2024-01-15T14:30:00Z" or with timezone offset
 
 
 def format_when_with_reminder(date: str, time: str) -> str:
@@ -32,14 +31,21 @@ def format_when_with_reminder(date: str, time: str) -> str:
 def execute_url(url: str) -> None:
     """Execute a Things URL without bringing Things to the foreground."""
     try:
-        # Use 'do shell script' with 'open -g' to open in background
         subprocess.run([
             'osascript', '-e',
             f'do shell script "open -g \\"{url}\\""'
         ], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError:
-        # Fallback - still try with open -g directly
         subprocess.run(['open', '-g', url], check=True)
+
+
+def _applescript_escape(s: str) -> str:
+    """Escape a string for use inside an AppleScript string literal.
+
+    Backslashes first, then double quotes, so user input cannot close the
+    literal and inject AppleScript.
+    """
+    return s.replace('\\', '\\\\').replace('"', '\\"')
 
 
 def add_area(title: str) -> str:
@@ -48,7 +54,7 @@ def add_area(title: str) -> str:
     The Things URL scheme has no add-area command, so we use AppleScript instead.
     Returns the new Area's UUID.
     """
-    escaped_title = title.replace('\\', '\\\\').replace('"', '\\"')
+    escaped_title = _applescript_escape(title)
     applescript = (
         'tell application "Things3"\n'
         f'  set newArea to make new area with properties {{name:"{escaped_title}"}}\n'
@@ -69,9 +75,9 @@ def update_area(area_id: str, title: Optional[str] = None,
     The Things URL scheme has no area operations, so we use AppleScript.
     Only the parameters that are provided are changed.
 
-    Note: there is deliberately no delete_area — deleting an Area in Things
-    also deletes every project it contains, which is destructive and not
-    recoverable.
+    Note: there is deliberately no delete_area. Deleting an Area in Things
+    moves every project and to-do in it to the Trash, so one call could
+    empty a whole area of the user's lists.
 
     Args:
         area_id: UUID of the area to update
@@ -79,21 +85,18 @@ def update_area(area_id: str, title: Optional[str] = None,
         tags: Tags to set on the area (replaces existing; Things only applies
             tags that already exist)
     """
-    def esc(s: str) -> str:
-        return s.replace('\\', '\\\\').replace('"', '\\"')
-
     statements = []
     if title is not None:
-        statements.append(f'set name of theArea to "{esc(title)}"')
+        statements.append(f'set name of theArea to "{_applescript_escape(title)}"')
     if tags is not None:
-        statements.append(f'set tag names of theArea to "{esc(",".join(tags))}"')
+        statements.append(f'set tag names of theArea to "{_applescript_escape(",".join(tags))}"')
     if not statements:
         return
 
     body = '\n  '.join(statements)
     applescript = (
         'tell application "Things3"\n'
-        f'  set theArea to area id "{esc(area_id)}"\n'
+        f'  set theArea to area id "{_applescript_escape(area_id)}"\n'
         f'  {body}\n'
         'end tell'
     )
@@ -105,25 +108,20 @@ def update_area(area_id: str, title: Optional[str] = None,
 
 def construct_url(command: str, params: Dict[str, Any]) -> str:
     """Construct a Things URL from command and parameters."""
-    # Start with base URL
     url = f"things:///{command}"
 
-    # Get authentication token if needed
     if command in ['update', 'update-project']:
         token = things.token()
         if token:
             params['auth-token'] = token
 
-    # URL encode parameters
     if params:
         encoded_params = []
         for key, value in params.items():
             if value is None:
                 continue
-            # Handle boolean values
             if isinstance(value, bool):
                 value = str(value).lower()
-            # Handle lists (for tags, checklist items etc)
             elif isinstance(value, list):
                 value = ','.join(str(v) for v in value)
             # safe='' so '/' inside values (e.g. "2/13" in a title) is percent-encoded
@@ -172,10 +170,9 @@ def add_todo(title: str, notes: Optional[str] = None, when: Optional[str] = None
         'completed': completed
     }
 
-    # Handle tags separately since they need to be comma-separated
     if tags:
         params['tags'] = ','.join(tags)
-    return construct_url('add', {k: v for k, v in params.items() if v is not None})
+    return construct_url('add', params)
 
 def add_project(title: str, notes: Optional[str] = None, when: Optional[str] = None,
                 deadline: Optional[str] = None, tags: Optional[list[str]] = None,
@@ -203,15 +200,13 @@ def add_project(title: str, notes: Optional[str] = None, when: Optional[str] = N
         'deadline': deadline,
         'area-id': area_id,
         'area': area_title,
-        # Change todos to be newline separated
         'to-dos': '\n'.join(todos) if todos else None
     }
 
-    # Handle tags separately since they need to be comma-separated
     if tags:
         params['tags'] = ','.join(tags)
 
-    return construct_url('add-project', {k: v for k, v in params.items() if v is not None})
+    return construct_url('add-project', params)
 
 def update_todo(id: str, title: Optional[str] = None, notes: Optional[str] = None,
                 when: Optional[str] = None, deadline: Optional[str] = None,
@@ -264,14 +259,14 @@ def update_todo(id: str, title: Optional[str] = None, notes: Optional[str] = Non
         'heading-id': heading_id,
         # Tested against None, not truthiness: checklist-items replaces the whole
         # checklist, so an empty list is the only way to clear it and has to reach
-        # Things as 'checklist-items='. Truthiness would collapse [] to None and the
-        # filter below would drop it, silently leaving the checklist in place.
+        # Things as 'checklist-items='. Truthiness would collapse [] to None and
+        # construct_url would drop it, silently leaving the checklist in place.
         # prepend/append have no such case, since adding nothing is a no-op anyway.
         'checklist-items': '\n'.join(checklist_items) if checklist_items is not None else None,
         'prepend-checklist-items': '\n'.join(prepend_checklist_items) if prepend_checklist_items else None,
         'append-checklist-items': '\n'.join(append_checklist_items) if append_checklist_items else None,
     }
-    return construct_url('update', {k: v for k, v in params.items() if v is not None})
+    return construct_url('update', params)
 
 def update_project(id: str, title: Optional[str] = None, notes: Optional[str] = None,
                    when: Optional[str] = None, deadline: Optional[str] = None,
@@ -302,7 +297,7 @@ def update_project(id: str, title: Optional[str] = None, notes: Optional[str] = 
         'completed': completed,
         'canceled': canceled
     }
-    return construct_url('update-project', {k: v for k, v in params.items() if v is not None})
+    return construct_url('update-project', params)
 
 def json_command(payload: List[Dict[str, Any]], auth_token: Optional[str] = None) -> str:
     """Construct a URL for Things' multi-operation 'json' endpoint.
@@ -328,7 +323,7 @@ def show(id: str, query: Optional[str] = None, filter_tags: Optional[list[str]] 
         'query': query,
         'filter': filter_tags
     }
-    return construct_url('show', {k: v for k, v in params.items() if v is not None})
+    return construct_url('show', params)
 
 def search(query: str) -> str:
     """Construct URL to perform a search."""

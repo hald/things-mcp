@@ -42,6 +42,55 @@ async def test_get_todos_returns_structured_content(mocker, mock_todo):
 
 
 @pytest.mark.asyncio
+async def test_structured_content_coerces_dates_to_strings(mocker):
+    """things.py returns datetime.date objects; structured_content must carry them as ISO strings."""
+    from datetime import date
+    mocker.patch('things.todos', return_value=[
+        {'uuid': 'd1', 'title': 'Dated', 'type': 'to-do', 'status': 'incomplete',
+         'start_date': date(2030, 1, 15), 'stop_date': datetime(2030, 1, 16, 9, 30)},
+    ])
+
+    result = await get_todos()
+
+    item = result.structured_content["items"][0]
+    assert item["start_date"] == "2030-01-15"
+    assert item["stop_date"] == "2030-01-16 09:30:00"
+    json.dumps(result.structured_content)
+
+
+@pytest.mark.asyncio
+async def test_page_formatting_looks_up_shared_parents_once(mocker):
+    """Todos sharing a project and area trigger one things.get per uuid within a tool call."""
+    mocker.patch('things.todos', return_value=[
+        {'uuid': f't{i}', 'title': f'T{i}', 'type': 'to-do', 'status': 'incomplete',
+         'project': 'p1', 'area': 'a1'} for i in range(3)
+    ])
+    mock_get = mocker.patch('things.get', side_effect=lambda uuid, *a, **kw: {'uuid': uuid, 'title': uuid.upper()})
+
+    text = tool_text(await get_todos())
+
+    assert text.count("Project: P1") == 3
+    assert text.count("Area: A1") == 3
+    assert sorted(c.args[0] for c in mock_get.call_args_list) == ['a1', 'p1']
+
+
+@pytest.mark.asyncio
+async def test_lookup_cache_does_not_persist_between_calls(mocker):
+    """A second tool call re-reads items, so edits made in Things between calls show up."""
+    mocker.patch('things.todos', return_value=[
+        {'uuid': 't1', 'title': 'T1', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'},
+    ])
+    mock_get = mocker.patch('things.get', side_effect=[{'title': 'Old name'}, {'title': 'New name'}])
+
+    first = tool_text(await get_todos())
+    second = tool_text(await get_todos())
+
+    assert "Project: Old name" in first
+    assert "Project: New name" in second
+    assert mock_get.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_get_todos_structured_reflects_pagination(mocker):
     """structured_content paginates in lockstep with the text and reports totals."""
     mocker.patch('things.todos', return_value=[
@@ -334,13 +383,19 @@ async def test_get_logbook_period_filter_applies_to_canceled_items(mocker):
 # --- get_tag_usage (#14) ------------------------------------------------------
 
 def _set_tag_data(mocker, *, tags, open_counts, all_counts):
-    """Wire up things.tags / things.todos / things.tasks for tag-usage tests.
+    """Wire up things.tags / things.tasks for tag-usage tests.
 
-    open_counts and all_counts are dicts keyed by tag title.
+    open_counts and all_counts are dicts keyed by tag title. Each tag gets
+    open_counts[tag] open to-dos plus enough completed items to reach
+    all_counts[tag], returned from the single things.tasks(status=None) fetch.
     """
     mocker.patch('things.tags', return_value=[{'title': t, 'uuid': f'u-{t}'} for t in tags])
-    mocker.patch('things.todos', side_effect=lambda tag, **kw: [0] * open_counts.get(tag, 0))
-    mocker.patch('things.tasks', side_effect=lambda tag, **kw: [0] * all_counts.get(tag, 0))
+    items = []
+    for t in tags:
+        n_open = open_counts.get(t, 0)
+        items += [{'type': 'to-do', 'status': 'incomplete', 'tags': [t]}] * n_open
+        items += [{'type': 'to-do', 'status': 'completed', 'tags': [t]}] * (all_counts.get(t, 0) - n_open)
+    mocker.patch('things.tasks', return_value=items)
 
 
 @pytest.mark.asyncio
@@ -555,9 +610,10 @@ async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
 
     result = tool_text(await get_logbook(period='7d', project_uuid='project-uuid'))
 
+    since = f">={(datetime.now() - timedelta(days=7)).date().isoformat()}"
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project='project-uuid'),
-        call(status='canceled', include_items=True, project='project-uuid'),
+        call(status='completed', include_items=True, project='project-uuid', stop_date=since),
+        call(status='canceled', include_items=True, project='project-uuid', stop_date=since),
     ]
     assert 'Kitchen reno task' in result
 
@@ -572,9 +628,10 @@ async def test_get_logbook_without_project_uuid_scans_all_projects(mocker):
 
     result = tool_text(await get_logbook(period='7d'))
 
+    since = f">={(datetime.now() - timedelta(days=7)).date().isoformat()}"
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project=None),
-        call(status='canceled', include_items=True, project=None),
+        call(status='completed', include_items=True, project=None, stop_date=since),
+        call(status='canceled', include_items=True, project=None, stop_date=since),
     ]
     assert 'Any task' in result
 

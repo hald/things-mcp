@@ -79,6 +79,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
 - FastMCP (3.x) provides the MCP protocol implementation
 - Read tools return a `ToolResult` (human-readable text + `structured_content`), and their error paths return one too, via `_error_result` (`structured_content` is `{"error": msg}`). Write tools and `get_tag_usage` return plain strings.
 - `_validate_pagination` checks `limit`/`offset` before a read tool runs.
+- Formatters fetch related items (project, heading, area) through `_get`/`_safe_get` in `formatters.py`, not `things.get` directly. `_paginate_format` wraps each page in `lookup_cache()`, so a uuid is fetched once per tool call; the cache does not outlive the call.
 - Tasks from Someday projects are filtered out of Today, Upcoming, and Anytime views to match the Things UI behavior.
 - Pytest configuration in pyproject.toml (`asyncio_mode = "auto"`, so async tests need no marker)
 
