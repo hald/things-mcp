@@ -13,6 +13,11 @@
 - **Project Children No Longer Listed Twice in Structured Output** (#61): `get_anytime` and `get_today` returned a project's children both at the top level and again under the project's `items`. The nested copy is now dropped when the same child is listed at the top level, so `count`/`total` and the payload size are no longer inflated. A child that isn't listed at the top level stays nested.
 - **Updates No Longer Report False Success Without an Auth Token**: Things ignores `update` and `update-project` URLs that lack the auth token. `update_todo` and `update_project` used to send them anyway and report "Updated…". They now stop before sending and say how to enable the token, as `bulk_update_todos` already did. All three share one check, which also catches a token that can't be read at all, and one message. The bulk message no longer names a `THINGS_AUTH_TOKEN` setting that doesn't exist.
 
+### Documentation
+
+- **Reads Blocked by macOS Privacy Protection** (#62): a Troubleshooting entry for reads that fail with "unable to open database file" while writes work, with the HTTP-transport fix and the per-binary permission alternative.
+- **Natural-Language `when` and `reminder_time`** (#63): the `when` descriptions on the add and update tools now say Things accepts English phrases such as "next tuesday", and the README says reads return a reminder as `reminder_time`.
+
 ### Maintenance
 
 - **FastMCP 4.x**: Upgraded from FastMCP 3.4 to 4.2.10 (`fastmcp>=4.2.10,<5`). The only code change is the `ToolResult` import, which moved from `fastmcp.tools.tool` to `fastmcp.tools`. Tool names, descriptions and output are unchanged, checked over stdio and HTTP with a real MCP client. Tool input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. FastMCP 4 negotiates the protocol version per connection, so clients on the older protocol still connect.

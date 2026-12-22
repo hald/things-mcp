@@ -677,7 +677,8 @@ async def add_todo(
     Args:
         title: Title of the todo
         notes: Notes for the todo
-        when: When to schedule the todo (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: When to schedule the todo (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the todo (YYYY-MM-DD)
         tags: Tags to apply to the todo
@@ -758,7 +759,8 @@ async def add_project(
     Args:
         title: Title of the project
         notes: Notes for the project
-        when: When to schedule the project (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: When to schedule the project (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the project (YYYY-MM-DD)
         tags: Tags to apply to the project
@@ -804,7 +806,8 @@ async def update_todo(
         id: ID of the todo to update
         title: New title
         notes: New notes
-        when: New schedule (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: New schedule (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
         tags: New tags (replaces all existing tags)
@@ -877,7 +880,8 @@ async def bulk_update_todos(
         list_id: Project/area UUID to move all into (takes precedence over list)
         tags: Replace tags on all (existing tags removed)
         add_tags: Append tags to all (existing tags preserved)
-        when: Reschedule all (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD)
+        when: Reschedule all (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days")
         deadline: Set deadline on all (YYYY-MM-DD)
         heading: Move all under this heading title
         heading_id: Move all under this heading UUID (takes precedence over heading)
@@ -948,7 +952,8 @@ async def update_project(
         id: ID of the project to update
         title: New title
         notes: New notes
-        when: New schedule (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: New schedule (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
         tags: New tags

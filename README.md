@@ -234,7 +234,9 @@ Applies the same change to every todo in `ids` in a single operation. Requires t
 - `when` - Accepts multiple formats:
   - Keywords: `today`, `tomorrow`, `evening`, `anytime`, `someday`
   - Date: `YYYY-MM-DD` (e.g., `2024-01-15`)
+  - Natural language: an English phrase Things understands, such as `next tuesday` or `in 3 days`
   - DateTime with reminder: `YYYY-MM-DD@HH:MM` (e.g., `2024-01-15@14:30`)
+- Read tools return a reminder as `reminder_time` (`HH:MM`); the date is in `start_date`.
 
 ## Troubleshooting
 
@@ -246,7 +248,13 @@ If it's not working:
 2. **Check that "Enable Things URLs" is turned on**
    - Open Things → Settings → General → Enable Things URLs
 
-3. **Claude Desktop can't find `uvx`**
+3. **Reads fail with "unable to open database file", but adding to-dos works**
+   - macOS privacy protection (TCC) guards the folder where Things keeps its database. Writes go through the Things URL scheme and don't need that folder, so `add-*` tools keep working. The update tools fail too, because the auth token is read from the database.
+   - Claude Desktop starts MCP servers through a helper that doesn't pass on Claude's own permissions, so granting Full Disk Access to Claude doesn't help. Clients that start the server directly, such as Codex, use the permissions of the app itself.
+   - **Most reliable fix:** run the server over HTTP from an app that already has access, such as Terminal (`THINGS_MCP_TRANSPORT=http uvx things-mcp`), and connect your client to `http://127.0.0.1:8000/mcp` (no trailing slash: `/mcp/` answers with a redirect some clients don't follow). Claude Code connects directly with `claude mcp add --transport http things http://127.0.0.1:8000/mcp`. Clients that only speak stdio need a bridge such as `npx mcp-remote http://127.0.0.1:8000/mcp`.
+   - **Alternative:** grant access to the Python or `uv` binary that runs the server, under System Settings → Privacy & Security → Files & Folders ("Data shared by Things and affiliated apps") or Full Disk Access. The grant breaks when uv or Homebrew replaces the binary, and recent macOS versions may refuse it for unsigned binaries.
+
+4. **Claude Desktop can't find `uvx`**
    - Install uv globally with Homebrew (`brew install uv`) 
    - **Alternative**: Use the full path to `uvx` in your config. Find it with `which uvx` (typically `/Users/USERNAME/.local/bin/uvx`)
 
