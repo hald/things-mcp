@@ -2,7 +2,7 @@
 
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 
-This server leverages the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/). 
+This server uses the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/).
 
 ## Support the Project
 
@@ -161,7 +161,7 @@ After installation:
 - `update-area` - Update an existing Area: rename or set tags (via AppleScript)
 - `update-todo` - Update an existing todo
 - `bulk-update-todos` - Apply the same update to many todos in a single operation
-- `update-project` - Update an existing project
+- `update-project` - Update an existing project, including moving it to another area
 - `show-item` - Show a specific item or list in Things
 - `search-items` - Search for items in Things
 
@@ -172,7 +172,7 @@ The list/search read tools (`get-inbox`, `get-today`, `get-upcoming`, `get-anyti
 - `limit` - Maximum number of items to return (default: all; `get-logbook` defaults to 50)
 - `offset` - Number of items to skip from the start (default: 0)
 
-When neither is set, output is unchanged. When set, a `Showing X-Y of Z items` header is prepended so you know how much more there is. An `offset` past the end is reported distinctly from an empty result.
+When neither is set, the full list comes back with no header. When set, a `Showing X-Y of Z items` header is prepended so you know how much more there is. An `offset` past the end is reported distinctly from an empty result.
 
 These same read tools also return **structured content** alongside the human-readable text: MCP clients receive the raw item dicts plus `count`/`total`/`offset`/`limit` under `structured_content`, so data can be consumed programmatically without parsing the formatted text.
 
@@ -207,7 +207,11 @@ Returns both completed and canceled items; each item's `status` tells them apart
 ### get-tag-usage
 - `only_unused` (optional, default: false) - Return only tags that no item references (cleanup candidates)
 
+### Tags (all add and update tools)
+Things applies only tags that already exist. The other changes still go through, and the reply names any tags that were skipped. Create missing tags in Things first.
+
 ### update-todo (checklist & tags)
+`id` must be a to-do. For a project ID the tool returns an error that points to `update-project` instead of sending an update Things would ignore; headings can't be updated through the URL scheme at all.
 - `tags` - Replace all tags on the todo
 - `add_tags` - Append tags without removing existing ones
 - `checklist_items` - Replace the entire checklist with this list; pass an empty list (`[]`) to clear it. Omit it to leave the checklist unchanged
@@ -224,11 +228,18 @@ Applies the same change to every todo in `ids` in a single operation. Requires t
 - `heading` / `heading_id` - Move all under a heading (by title or UUID)
 - `completed` / `canceled` - Mark all completed or canceled
 
+### update-project
+- `area` / `area_id` - Move the project into an area (by title or UUID; `area_id` takes precedence)
+
+`id` must be a project. For a to-do or area ID the tool returns an error that points to the right tool.
+
 ### Scheduling with Reminders (add-todo, add-project, update-todo, update-project)
 - `when` - Accepts multiple formats:
   - Keywords: `today`, `tomorrow`, `evening`, `anytime`, `someday`
   - Date: `YYYY-MM-DD` (e.g., `2024-01-15`)
+  - Natural language: an English phrase Things understands, such as `next tuesday` or `in 3 days`
   - DateTime with reminder: `YYYY-MM-DD@HH:MM` (e.g., `2024-01-15@14:30`)
+- Read tools return a reminder as `reminder_time` (`HH:MM`); the date is in `start_date`.
 
 ## Troubleshooting
 
@@ -240,7 +251,13 @@ If it's not working:
 2. **Check that "Enable Things URLs" is turned on**
    - Open Things → Settings → General → Enable Things URLs
 
-3. **Claude Desktop can't find `uvx`**
+3. **Reads fail with "unable to open database file", but adding to-dos works**
+   - macOS privacy protection (TCC) guards the folder where Things keeps its database. Writes go through the Things URL scheme and don't need that folder, so `add-*` tools keep working. The update tools fail too, because the auth token is read from the database.
+   - Claude Desktop starts MCP servers through a helper that doesn't pass on Claude's own permissions, so granting Full Disk Access to Claude doesn't help. Clients that start the server directly, such as Codex, use the permissions of the app itself.
+   - **Most reliable fix:** run the server over HTTP from an app that already has access, such as Terminal (`THINGS_MCP_TRANSPORT=http uvx things-mcp`), and connect your client to `http://127.0.0.1:8000/mcp` (no trailing slash: `/mcp/` answers with a redirect some clients don't follow). Claude Code connects directly with `claude mcp add --transport http things http://127.0.0.1:8000/mcp`. Clients that only speak stdio need a bridge such as `npx mcp-remote http://127.0.0.1:8000/mcp`.
+   - **Alternative:** grant access to the Python or `uv` binary that runs the server, under System Settings → Privacy & Security → Files & Folders ("Data shared by Things and affiliated apps") or Full Disk Access. The grant breaks when uv or Homebrew replaces the binary, and recent macOS versions may refuse it for unsigned binaries.
+
+4. **Claude Desktop can't find `uvx`**
    - Install uv globally with Homebrew (`brew install uv`) 
    - **Alternative**: Use the full path to `uvx` in your config. Find it with `which uvx` (typically `/Users/USERNAME/.local/bin/uvx`)
 
@@ -248,7 +265,7 @@ If it's not working:
 
 ### Running Tests
 
-The project includes a comprehensive unit test suite for the URL scheme and formatter modules.
+The unit tests cover the URL scheme, the formatters and the server tools. They mock Things.py and shell calls, so they run without Things installed.
 
 ```bash
 # Install test dependencies
@@ -285,8 +302,11 @@ things-mcp/
 │   └── formatters.py    # Data formatting utilities
 ├── tests/               # Unit tests
 │   ├── conftest.py      # Test fixtures and configuration
+│   ├── _helpers.py      # tool_text(): reads the text channel of a tool result
 │   ├── test_url_scheme.py
 │   ├── test_formatters.py
+│   ├── test_things_server.py
+│   ├── test_things_server_headings.py
 │   ├── test_someday_filtering.py
 │   └── test_mcp_server_filtering.py
 ├── docs/                # Documentation
@@ -294,8 +314,7 @@ things-mcp/
 ├── manifest.json        # MCPB package manifest
 ├── build_mcpb.sh        # MCPB package build script
 ├── pyproject.toml       # Project dependencies, build config, and pytest config
-├── .env.example         # Sample environment configuration
-└── run.sh               # Convenience runner script
+└── .env.example         # Sample environment configuration
 ```
 
 ### HTTP Transport

@@ -7,8 +7,19 @@ from tests._helpers import tool_text
 from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
-    bulk_update_todos,
+    bulk_update_todos, update_todo, update_project, get_anytime,
+    add_todo, add_project, update_area,
 )
+from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
+
+
+@pytest.fixture
+def typed_items(mocker):
+    """things.get for the update tools' type check: IDs starting with 'p' are projects, others to-dos."""
+    return mocker.patch(
+        'things.get',
+        side_effect=lambda uid: {'uuid': uid, 'type': 'project' if uid.startswith('p') else 'to-do'},
+    )
 
 
 @pytest.mark.asyncio
@@ -39,6 +50,76 @@ async def test_get_todos_returns_structured_content(mocker, mock_todo):
     # raw things.py dicts (which can contain date objects) are JSON-safe
     import json as _json
     _json.dumps(sc)  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_structured_content_coerces_dates_to_strings(mocker):
+    """things.py returns datetime.date objects; structured_content must carry them as ISO strings."""
+    from datetime import date
+    mocker.patch('things.todos', return_value=[
+        {'uuid': 'd1', 'title': 'Dated', 'type': 'to-do', 'status': 'incomplete',
+         'start_date': date(2030, 1, 15), 'stop_date': datetime(2030, 1, 16, 9, 30)},
+    ])
+
+    result = await get_todos()
+
+    item = result.structured_content["items"][0]
+    assert item["start_date"] == "2030-01-15"
+    assert item["stop_date"] == "2030-01-16 09:30:00"
+    json.dumps(result.structured_content)
+
+
+@pytest.mark.asyncio
+async def test_page_formatting_looks_up_shared_parents_once(mocker):
+    """Todos sharing a project and area trigger one things.get per uuid within a tool call."""
+    mocker.patch('things.todos', return_value=[
+        {'uuid': f't{i}', 'title': f'T{i}', 'type': 'to-do', 'status': 'incomplete',
+         'project': 'p1', 'area': 'a1'} for i in range(3)
+    ])
+    mock_get = mocker.patch('things.get', side_effect=lambda uuid, *a, **kw: {'uuid': uuid, 'title': uuid.upper()})
+
+    text = tool_text(await get_todos())
+
+    assert text.count("Project: P1") == 3
+    assert text.count("Area: A1") == 3
+    assert sorted(c.args[0] for c in mock_get.call_args_list) == ['a1', 'p1']
+
+
+@pytest.mark.asyncio
+async def test_lookup_cache_does_not_persist_between_calls(mocker):
+    """A second tool call re-reads items, so edits made in Things between calls show up."""
+    mocker.patch('things.todos', return_value=[
+        {'uuid': 't1', 'title': 'T1', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'},
+    ])
+    mock_get = mocker.patch('things.get', side_effect=[{'title': 'Old name'}, {'title': 'New name'}])
+
+    first = tool_text(await get_todos())
+    second = tool_text(await get_todos())
+
+    assert "Project: Old name" in first
+    assert "Project: New name" in second
+    assert mock_get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_structured_content_drops_nested_children_listed_at_top_level(mocker):
+    """Issue #61: a project's children appear once, at the top level, not again under items."""
+    child_a = {'uuid': 'c1', 'title': 'Child A', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    child_b = {'uuid': 'c2', 'title': 'Child B', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    hidden = {'uuid': 'c3', 'title': 'Not in this list', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    project = {'uuid': 'p1', 'title': 'Proj', 'type': 'project', 'status': 'incomplete',
+               'items': [dict(child_a), dict(child_b), dict(hidden)]}
+    mocker.patch('things.anytime', return_value=[project, child_a, child_b])
+    mocker.patch('things.projects', return_value=[])
+
+    result = await get_anytime()
+
+    items = result.structured_content["items"]
+    assert [i["uuid"] for i in items] == ['p1', 'c1', 'c2']
+    assert [c["uuid"] for c in items[0]["items"]] == ['c3']
+    assert result.structured_content["total"] == 3
+    # things.py's own dicts are not modified
+    assert len(project['items']) == 3
 
 
 @pytest.mark.asyncio
@@ -334,13 +415,19 @@ async def test_get_logbook_period_filter_applies_to_canceled_items(mocker):
 # --- get_tag_usage (#14) ------------------------------------------------------
 
 def _set_tag_data(mocker, *, tags, open_counts, all_counts):
-    """Wire up things.tags / things.todos / things.tasks for tag-usage tests.
+    """Wire up things.tags / things.tasks for tag-usage tests.
 
-    open_counts and all_counts are dicts keyed by tag title.
+    open_counts and all_counts are dicts keyed by tag title. Each tag gets
+    open_counts[tag] open to-dos plus enough completed items to reach
+    all_counts[tag], returned from the single things.tasks(status=None) fetch.
     """
     mocker.patch('things.tags', return_value=[{'title': t, 'uuid': f'u-{t}'} for t in tags])
-    mocker.patch('things.todos', side_effect=lambda tag, **kw: [0] * open_counts.get(tag, 0))
-    mocker.patch('things.tasks', side_effect=lambda tag, **kw: [0] * all_counts.get(tag, 0))
+    items = []
+    for t in tags:
+        n_open = open_counts.get(t, 0)
+        items += [{'type': 'to-do', 'status': 'incomplete', 'tags': [t]}] * n_open
+        items += [{'type': 'to-do', 'status': 'completed', 'tags': [t]}] * (all_counts.get(t, 0) - n_open)
+    mocker.patch('things.tasks', return_value=items)
 
 
 @pytest.mark.asyncio
@@ -409,15 +496,51 @@ async def test_bulk_update_todos_no_changes(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_missing_token(mocker):
+async def test_bulk_update_todos_missing_token(mocker, typed_items):
     mocker.patch('things.token', return_value=None)
-    mocker.patch('things_mcp.server.url_scheme.execute_url')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
     result = await bulk_update_todos(ids=["u1"], list="Shopping")
-    assert "THINGS_AUTH_TOKEN" in result
+    assert result == AUTH_TOKEN_UNAVAILABLE
+    mock_execute.assert_not_called()
+
+
+# --- auth token missing on single updates -------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_patch", [
+    {"return_value": None},
+    {"return_value": ""},
+    {"side_effect": IndexError("no settings row")},
+], ids=["none", "empty", "raises"])
+@pytest.mark.parametrize("tool, kwargs", [
+    (update_todo, {"id": "u1", "title": "New"}),
+    (update_project, {"id": "p1", "title": "New"}),
+    (bulk_update_todos, {"ids": ["u1"], "list": "Shopping"}),
+], ids=["update_todo", "update_project", "bulk_update_todos"])
+async def test_update_tools_stop_without_auth_token(mocker, typed_items, tool, kwargs, token_patch):
+    """Without a token Things ignores the update, so the tool must not send it or claim success."""
+    mocker.patch('things.token', **token_patch)
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await tool(**kwargs)
+
+    assert result == AUTH_TOKEN_UNAVAILABLE
+    mock_execute.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_moves_many_in_one_call(mocker):
+async def test_update_todo_sends_token_when_present(mocker, typed_items):
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await update_todo(id="u1", title="New")
+
+    assert result == "Updated todo with ID: u1"
+    assert "auth-token=tok" in mock_execute.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_moves_many_in_one_call(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -436,7 +559,7 @@ async def test_bulk_update_todos_moves_many_in_one_call(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_list_id_overrides_list_title(mocker):
+async def test_bulk_update_todos_list_id_overrides_list_title(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -448,7 +571,8 @@ async def test_bulk_update_todos_list_id_overrides_list_title(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_complete_and_tag(mocker):
+async def test_bulk_update_todos_complete_and_tag(mocker, typed_items):
+    mocker.patch('things.tags', return_value=[{'title': 'reviewed'}])
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -555,9 +679,10 @@ async def test_get_logbook_passes_project_uuid_to_things_tasks(mocker):
 
     result = tool_text(await get_logbook(period='7d', project_uuid='project-uuid'))
 
+    since = f">={(datetime.now() - timedelta(days=7)).date().isoformat()}"
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project='project-uuid'),
-        call(status='canceled', include_items=True, project='project-uuid'),
+        call(status='completed', include_items=True, project='project-uuid', stop_date=since),
+        call(status='canceled', include_items=True, project='project-uuid', stop_date=since),
     ]
     assert 'Kitchen reno task' in result
 
@@ -572,9 +697,10 @@ async def test_get_logbook_without_project_uuid_scans_all_projects(mocker):
 
     result = tool_text(await get_logbook(period='7d'))
 
+    since = f">={(datetime.now() - timedelta(days=7)).date().isoformat()}"
     assert mock_tasks.call_args_list == [
-        call(status='completed', include_items=True, project=None),
-        call(status='canceled', include_items=True, project=None),
+        call(status='completed', include_items=True, project=None, stop_date=since),
+        call(status='canceled', include_items=True, project=None, stop_date=since),
     ]
     assert 'Any task' in result
 
@@ -673,3 +799,102 @@ async def test_get_recent_rejects_invalid_period(mocker):
 
     assert 'Invalid period' in result
     mock_last.assert_not_called()
+
+
+# --- update tools check the item type (issue #55) -----------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, kwargs, item_type, expected", [
+    (update_todo, {"id": "x1", "notes": "n"}, "project", "ID x1 is a project, not a to-do. Use update_project to edit it."),
+    (update_todo, {"id": "x1", "notes": "n"}, "heading", "ID x1 is a heading, not a to-do. Things' URL scheme can't update a heading."),
+    (update_project, {"id": "x1", "notes": "n"}, "to-do", "ID x1 is a to-do, not a project. Use update_todo to edit it."),
+    (update_project, {"id": "x1", "notes": "n"}, "area", "ID x1 is an area, not a project. Use update_area to edit it."),
+], ids=["todo-got-project", "todo-got-heading", "project-got-todo", "project-got-area"])
+async def test_update_tools_refuse_the_wrong_item_type(mocker, tool, kwargs, item_type, expected):
+    """Things ignores an update whose ID is another kind of item, so the tool must say so instead of 'Updated'."""
+    mocker.patch('things.get', return_value={'uuid': 'x1', 'type': item_type})
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await tool(**kwargs) == expected
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_reports_unknown_id(mocker):
+    mocker.patch('things.get', return_value=None)
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await update_todo(id="gone", title="t") == "No item with ID gone found in Things."
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_goes_ahead_when_type_cannot_be_read(mocker):
+    """An unreadable database skips the check rather than blocking the update."""
+    mocker.patch('things.get', side_effect=OSError("unable to open database file"))
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await update_todo(id="u1", title="t") == "Updated todo with ID: u1"
+    mock_execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_sends_nothing_if_any_id_is_wrong(mocker):
+    mocker.patch('things.get', side_effect=lambda uid: {'uuid': uid, 'type': 'project' if uid == 'p9' else 'to-do'})
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await bulk_update_todos(ids=["u1", "p9"], list="Shopping")
+
+    assert result == "Nothing was updated.\nID p9 is a project, not a to-do. Use update_project to edit it."
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_project_moves_to_area(mocker, typed_items):
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    await update_project(id="p1", area="Work", area_id="area-uuid")
+
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(mock_execute.call_args[0][0]).query)
+    assert query["area-id"] == ["area-uuid"]
+    assert query["area"] == ["Work"]
+
+
+# --- tags that don't exist in Things are reported -----------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, kwargs", [
+    (add_todo, {"title": "t", "tags": ["Work", "nope"]}),
+    (add_project, {"title": "t", "tags": ["Work", "nope"]}),
+    (update_todo, {"id": "u1", "tags": ["Work"], "add_tags": ["nope"]}),
+    (update_project, {"id": "p1", "tags": ["Work", "nope"]}),
+    (bulk_update_todos, {"ids": ["u1"], "add_tags": ["Work", "nope"]}),
+    (update_area, {"id": "a1", "tags": ["Work", "nope"]}),
+], ids=lambda v: getattr(v, "__name__", ""))
+async def test_write_tools_name_tags_things_will_skip(mocker, typed_items, tool, kwargs):
+    """The write still goes ahead, but the reply names the tags Things drops silently."""
+    mocker.patch('things.tags', return_value=[{'title': 'work'}])
+    mocker.patch('things.token', return_value='tok')
+    execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+    area = mocker.patch('things_mcp.server.url_scheme.update_area')
+
+    result = await tool(**kwargs)
+
+    assert result.endswith("Tags not applied because they don't exist in Things: nope. Create them in Things first.")
+    assert execute.call_count + area.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags_patch", [
+    {"return_value": [{'title': 'work'}]},
+    {"side_effect": OSError("unable to open database file")},
+], ids=["all-exist", "unreadable"])
+async def test_no_tag_note_when_tags_exist_or_cannot_be_read(mocker, tags_patch):
+    mocker.patch('things.tags', **tags_patch)
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await add_todo(title="t", tags=["Work"]) == "Created new todo: t"

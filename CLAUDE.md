@@ -7,23 +7,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### Development Setup
 ```bash
 # Install dependencies (uses uv package manager)
-uv sync
+uv sync --extra test   # plain `uv sync` removes pytest, so `uv run pytest` then fails
 
 # Run the MCP server (stdio transport, default)
 uv run things-mcp
 
-# Run with HTTP transport
+# Run with HTTP transport (THINGS_MCP_HOST / THINGS_MCP_PORT default to 127.0.0.1:8000; see .env.example)
 THINGS_MCP_TRANSPORT=http uv run things-mcp
+
+# Build the Claude Desktop .mcpb bundle (needs `npm install -g @anthropic-ai/mcpb`).
+# The bundle is only manifest.json plus a stub: it runs `uvx things-mcp`, so it uses the PyPI release, not local code.
+./build_mcpb.sh
 ```
 
 ### Testing
 
-The project includes a comprehensive unit test suite covering URL scheme construction and data formatting functions.
-
 ```bash
-# Install test dependencies
-uv sync --extra test
-
 # Run all tests
 uv run pytest
 
@@ -37,42 +36,39 @@ uv run pytest tests/test_url_scheme.py
 uv run pytest -k "test_format"
 ```
 
-Test coverage includes:
-- All URL construction functions (add, update, show, search)
-- Authentication token handling
-- Data formatting for todos, projects, areas, and tags
-- Error handling and edge cases
-- Mock external dependencies (Things.py, shell commands)
+All tests mock things.py and the shell/`osascript` calls, so they run without Things installed. `docs/mcp_integration_test_plan.md` is a manual checklist for testing against a real Things install.
 
 ## Architecture Overview
 
-This is a Model Context Protocol (MCP) server that bridges Claude Desktop with the Things 3 task management app on macOS. The architecture consists of:
+This is a Model Context Protocol (MCP) server that lets MCP clients read and write Things 3 data on macOS.
 
-1. **src/things_mcp/server.py** - Main MCP server implementation using FastMCP (3.x)
-   - Defines all MCP tools for interacting with Things (26 tools)
+1. **src/things_mcp/server.py** - Main MCP server implementation using FastMCP (4.x)
+   - Defines all MCP tools for interacting with Things
    - List views (inbox, today, upcoming, etc.)
-   - CRUD operations for todos/projects/areas (Areas have create/read/update — no delete by design; see below)
+   - CRUD operations for todos/projects/areas (Areas have create/read/update only: there is no delete tool, by design)
    - Search and tag operations
-   - Things URL scheme integration
    - Implements Someday project filtering to match Things UI behavior
-   - **Pagination + structured responses**: the 16 list/search read tools accept optional `limit`/`offset` and return a FastMCP `ToolResult` carrying both a human-readable text channel and a `structured_content` envelope `{items, count, total, offset, limit}`. Two helpers drive this: `_paginate_format` (text) and `_paginate_result` (wraps text + JSON-safe structured data); `_error_result` wraps early-return/validation errors. `get_tag_usage` intentionally stays a plain string.
+   - **Pagination + structured responses**: the list/search read tools accept optional `limit`/`offset` and return a FastMCP `ToolResult` carrying both a human-readable text channel and a `structured_content` envelope `{items, count, total, offset, limit}`. Two helpers drive this: `_paginate_format` (text) and `_paginate_result` (wraps text + JSON-safe structured data); `_error_result` wraps early-return/validation errors. `get_tag_usage` stays a plain string because it is a compact report, not a list.
 
 2. **src/things_mcp/url_scheme.py** - Things URL scheme + AppleScript implementation
    - Constructs Things URLs for various operations
-   - Uses shell script with `open -g` to execute URLs without bringing Things to foreground
+   - Runs URLs with `open -g` (argv list, no shell) so Things stays in the background
    - Handles authentication tokens for update operations
-   - `add_area`/`update_area` use AppleScript (`osascript`) since the Things URL scheme has no area commands; all user-supplied strings are escaped (`\` then `"`) before being embedded in the AppleScript string literal to prevent injection, and `osascript` is invoked with an argv list (no shell)
+   - `add_area`/`update_area` use AppleScript (`osascript`) because the Things URL scheme has no area commands.
+   - To prevent injection, all user-supplied strings are escaped (`\` then `"`) before being embedded in the AppleScript string literal.
+   - `osascript` is invoked with an argv list, not through a shell.
 
 3. **src/things_mcp/formatters.py** - Data formatting utilities
    - Converts Things database objects to human-readable text
    - Handles nested data (projects within areas, checklist items, etc.)
 
-4. **tests/** - Unit test suite (192 tests)
+4. **tests/** - Unit test suite
    - **conftest.py** - Pytest fixtures and mock data
    - **_helpers.py** - `tool_text()` reads the text channel from a `ToolResult` (or a plain-string result) so text assertions work across both return shapes
    - **test_url_scheme.py** - Tests for URL construction
    - **test_formatters.py** - Tests for data formatting
    - **test_things_server.py** - Tests for server tools (incl. pagination + structured-content shape)
+   - **test_tool_annotations.py** - Every tool has a title and the expected read/create/edit hints
    - **test_things_server_headings.py** - Tests for heading functionality
    - **test_someday_filtering.py** - Tests for Someday project filtering
    - **test_mcp_server_filtering.py** - Integration tests for MCP server filtering
@@ -81,15 +77,31 @@ This is a Model Context Protocol (MCP) server that bridges Claude Desktop with t
 
 - Uses things.py library for reading Things SQLite database
 - Write operations use the Things URL scheme API, except Area create/update which use AppleScript (`osascript`)
-- FastMCP (3.x) provides the MCP protocol implementation
-- Read tools return a `ToolResult` (human-readable text + `structured_content`); write/report tools and error paths return plain strings
-- Error handling for invalid UUIDs and missing parameters; pagination args validated by `_validate_pagination`
-- Supports filtering and including nested items via parameters
-- **Someday Project Filtering**: Tasks from Someday projects are filtered out of Today, Upcoming, and Anytime views to match the Things UI behavior and reduce clutter
-- Unit tests mock all external dependencies (Things.py, shell commands)
-- Pytest configuration in pyproject.toml with async support
-- Supports both stdio (default) and HTTP transport modes
+- FastMCP (4.x) provides the MCP protocol implementation. `ToolResult` is imported from `fastmcp.tools` (the 3.x path `fastmcp.tools.tool` no longer exists).
+- Read tools return a `ToolResult` (human-readable text + `structured_content`), and their error paths return one too, via `_error_result` (`structured_content` is `{"error": msg}`). Write tools and `get_tag_usage` return plain strings.
+- `_validate_pagination` checks `limit`/`offset` before a read tool runs.
+- Formatters fetch related items (project, heading, area) through `_get`/`_safe_get` in `formatters.py`, not `things.get` directly. `_paginate_format` wraps each page in `lookup_cache()`, so a uuid is fetched once per tool call; the cache does not outlive the call.
+- Tasks from Someday projects are filtered out of Today, Upcoming, and Anytime views to match the Things UI behavior.
+- Pytest configuration in pyproject.toml (`asyncio_mode = "auto"`, so async tests need no marker)
 
 ## Things URL Scheme Authentication
 
-For update operations, the server automatically fetches and includes the auth-token from things.py. This allows updating existing items without user intervention.
+Update commands need the auth token, which the server reads from the Things database with `things.token()`. Get it through `url_scheme.require_auth_token()`, which raises `AuthTokenUnavailable` when the token is missing or can't be read. Things ignores an update without the token and the URL handoff can't detect that, so update tools catch the exception and return its message instead of sending the URL.
+
+## References
+
+- Things URL scheme: https://culturedcode.com/things/support/articles/2803573/
+- Things AppleScript guide: https://culturedcode.com/things/support/articles/4562654/
+- The AppleScript dictionary the app ships with, which defines every class, property and command (for example `area` inherits `id` and `name` from `list`): `/Applications/Things3.app/Contents/Resources/Things.sdef`
+
+## Adding or Changing Tools
+
+A tool lives in more than one place. Keep these in sync:
+- `server.py` (the `@mcp.tool` definition)
+- `manifest.json` `tools` list (name and description shown in Claude Desktop)
+- README "Available Tools" and "Tool Parameters" sections
+- CHANGELOG entry
+
+## Releases
+
+The version string appears in `pyproject.toml`, `manifest.json` and `uv.lock`; bump all three together and add a dated `CHANGELOG.md` section.

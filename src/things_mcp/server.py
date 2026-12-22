@@ -1,3 +1,4 @@
+from collections import Counter
 from typing import List
 import json
 import logging
@@ -6,25 +7,39 @@ import re
 from datetime import datetime, timedelta
 import things
 from fastmcp import FastMCP
-from fastmcp.tools.tool import ToolResult
-from .formatters import format_todo, format_project, format_area, format_tag, format_heading
+from fastmcp.tools import ToolResult
+from mcp.types import ToolAnnotations
+from .formatters import format_todo, format_project, format_area, format_tag, format_heading, lookup_cache
 from . import url_scheme
 
-# Configure logging
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
 
-# Transport configuration via environment variables
-TRANSPORT = os.environ.get("THINGS_MCP_TRANSPORT", "stdio")  # "stdio" or "http"
+TRANSPORT = os.environ.get("THINGS_MCP_TRANSPORT", "stdio")
 HTTP_HOST = os.environ.get("THINGS_MCP_HOST", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("THINGS_MCP_PORT", "8000"))
 
-# Initialize FastMCP server
 mcp = FastMCP("Things")
 
+# Tool annotations (MCP spec): a human-readable title plus behavior hints that
+# clients use to label tools and decide which need confirmation. Titles follow
+# the wording of Things' own Shortcuts actions where one exists
+# (https://culturedcode.com/things/support/articles/9596775/).
+# Every tool works on the local Things database or app, so none is open-world.
+READ = dict(readOnlyHint=True, openWorldHint=False)
+# Adds new items; never changes or removes existing ones.
+CREATE = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+# Changes existing items in place (e.g. replacing tags, completing, moving);
+# Things notes that such edits cannot be undone.
+EDIT = dict(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+# Opens a list, item or search in the Things app; changes no data.
+SHOW = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
-# Build a set of Someday project UUIDs and a mapping of heading UUID -> project UUID
-# for headings that belong to Someday projects.
+
+def _annotations(title, hints):
+    return ToolAnnotations(title=title, **hints)
+
+
+
 def _get_someday_context():
     """Return (someday_project_ids, heading_to_project) for Someday filtering.
 
@@ -37,15 +52,14 @@ def _get_someday_context():
         return set(), {}
     if not someday_project_ids:
         return set(), {}
-    # Build heading -> project mapping for headings inside Someday projects
-    heading_to_project = {}
-    for proj_id in someday_project_ids:
-        try:
-            headings = things.tasks(type='heading', project=proj_id)
-            for h in (headings or []):
-                heading_to_project[h['uuid']] = proj_id
-        except Exception:
-            pass
+    try:
+        headings = things.tasks(type='heading') or []
+    except Exception:
+        headings = []
+    heading_to_project = {
+        h['uuid']: h['project'] for h in headings
+        if h.get('project') in someday_project_ids
+    }
     return someday_project_ids, heading_to_project
 
 
@@ -89,7 +103,6 @@ def _today_fallback():
     return result
 
 
-# Helper function to filter out tasks from Someday projects
 def filter_someday_project_tasks(todos):
     """Filter out tasks that belong to Someday projects.
 
@@ -103,13 +116,14 @@ def filter_someday_project_tasks(todos):
     Returns:
         Filtered list excluding tasks from Someday projects
     """
+    if not todos:
+        return todos
     someday_project_ids, heading_to_project = _get_someday_context()
     if not someday_project_ids:
         return todos
     return [todo for todo in todos if not _is_in_someday_project(todo, someday_project_ids, heading_to_project)]
 
 
-# Pagination helpers
 def _validate_pagination(limit, offset):
     """Return an error string if limit/offset are invalid, else None."""
     if limit is not None and limit <= 0:
@@ -117,6 +131,86 @@ def _validate_pagination(limit, offset):
     if offset < 0:
         return "Error: offset must be zero or a positive integer"
     return None
+
+
+def _page_slice(items, limit, offset):
+    """Return (total, page) for limit/offset pagination of a list.
+
+    An offset past the end gives an empty page.
+    """
+    total = len(items)
+    end = total if limit is None else offset + limit
+    page = [] if offset >= total else items[offset:end]
+    return total, page
+
+
+def _json_safe(items):
+    """Coerce things.py dicts to JSON-safe values (it returns datetime.date objects)."""
+    return json.loads(json.dumps(items, default=str))
+
+
+_UPDATE_TOOL_FOR_TYPE = {'to-do': 'update_todo', 'project': 'update_project', 'area': 'update_area'}
+
+
+def _wrong_type_error(id: str, expected: str):
+    """Return an error message if `id` is not a `expected` item, else None.
+
+    Things silently ignores an update whose ID belongs to another kind of item
+    (it shows a "does not exist" alert, which never reaches the caller), so the
+    update tools check the type first. If the database can't be read, the check
+    is skipped and the update goes ahead as before.
+    """
+    try:
+        item = things.get(id)
+    except Exception:
+        return None
+    if item is None:
+        return f"No item with ID {id} found in Things."
+    kind = item.get('type')
+    if kind == expected:
+        return None
+    article = 'an' if str(kind)[:1] in 'aeiou' else 'a'
+    tool = _UPDATE_TOOL_FOR_TYPE.get(kind)
+    if tool:
+        return f"ID {id} is {article} {kind}, not a {expected}. Use {tool} to edit it."
+    return f"ID {id} is {article} {kind}, not a {expected}. Things' URL scheme can't update {article} {kind}."
+
+
+def _skipped_tags_note(*tag_lists):
+    """Return a sentence naming requested tags that Things will skip, or ''.
+
+    Things applies only tags that already exist and drops the rest without an
+    error. Case differences aren't reported, because the docs don't say whether
+    matching is case-sensitive. If the tags can't be read, nothing is reported.
+    """
+    # Tags are sent comma-separated, so "a,b" reaches Things as two tags.
+    requested = [t.strip() for tags in tag_lists for tag in tags or [] for t in tag.split(',') if t.strip()]
+    if not requested:
+        return ""
+    try:
+        existing = {t['title'].casefold() for t in things.tags()}
+    except Exception:
+        return ""
+    missing = [t for t in dict.fromkeys(requested) if t.casefold() not in existing]
+    if not missing:
+        return ""
+    return f". Tags not applied because they don't exist in Things: {', '.join(missing)}. Create them in Things first."
+
+
+def _drop_nested_duplicates(items, top_level_uuids):
+    """Drop nested children that also appear at the top level of the same result.
+
+    things.py's list views (Anytime, Today) return a project's children both as
+    top-level rows and under the project's `items`. Only the nested copy goes;
+    a child that isn't listed at the top level stays nested. Modifies items in
+    place and returns it.
+    """
+    for item in items:
+        children = item.get('items')
+        if isinstance(children, list):
+            item['items'] = [c for c in children if c.get('uuid') not in top_level_uuids]
+            _drop_nested_duplicates(item['items'], top_level_uuids)
+    return items
 
 
 def _paginate_format(items, formatter, limit, offset, empty_msg, separator="\n\n---\n\n"):
@@ -127,23 +221,20 @@ def _paginate_format(items, formatter, limit, offset, empty_msg, separator="\n\n
     items" header is prepended so the caller knows there is more to fetch.
     """
     items = items or []
-    total = len(items)
-
-    # Fast path: preserve exact legacy output when no pagination requested.
-    if limit is None and offset == 0:
-        if not items:
-            return empty_msg
-        return separator.join(formatter(i) for i in items)
+    total, page = _page_slice(items, limit, offset)
 
     if total == 0:
         return empty_msg
-    if offset >= total:
+    if limit is None and offset == 0:
+        header = ""
+    elif offset >= total:
         return f"Showing 0 of {total} items (offset {offset} is past the end)"
+    else:
+        header = f"Showing {offset + 1}-{offset + len(page)} of {total} items\n\n"
 
-    end = total if limit is None else offset + limit
-    page = items[offset:end]
-    header = f"Showing {offset + 1}-{offset + len(page)} of {total} items\n\n"
-    return header + separator.join(formatter(i) for i in page)
+    # The only place formatters run, so the only place the lookup cache is entered.
+    with lookup_cache():
+        return header + separator.join(formatter(i) for i in page)
 
 
 def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n---\n\n"):
@@ -152,22 +243,16 @@ def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n
     (channel 2) under structured_content.
 
     This is the pattern for opting a tool into structured output on FastMCP
-    3.x while preserving the nicely formatted text. The text is identical to
+    4.x while preserving the nicely formatted text. The text is identical to
     what _paginate_format produces; structured_content adds the raw item
     dicts plus pagination metadata so programmatic clients don't have to
     scrape the prose.
     """
     text = _paginate_format(items, formatter, limit, offset, empty_msg, separator)
     items = items or []
-    total = len(items)
-    end = total if limit is None else offset + limit
-    page = [] if offset >= total else items[offset:end]
-    # structured_content carries the same data the text renders — the full
-    # item dicts (including nested checklist / sub-items). things.py dicts
-    # contain datetime.date objects, which aren't JSON serializable, so coerce
-    # the payload to JSON-safe primitives. Use `limit` to bound large lists;
-    # it shrinks both channels together.
-    safe_items = json.loads(json.dumps(page, default=str))
+    total, page = _page_slice(items, limit, offset)
+    top_level_uuids = {i.get('uuid') for i in items}
+    safe_items = _drop_nested_duplicates(_json_safe(page), top_level_uuids)
     structured = {
         "items": safe_items,
         "count": len(safe_items),
@@ -184,8 +269,7 @@ def _error_result(msg):
     return ToolResult(content=msg, structured_content={"error": msg})
 
 
-# List view tools
-@mcp.tool
+@mcp.tool(title="Get Inbox", annotations=_annotations("Get Inbox", READ))
 async def get_inbox(limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos from Inbox
 
@@ -199,7 +283,7 @@ async def get_inbox(limit: int = None, offset: int = 0) -> ToolResult:
     todos = things.inbox(include_items=True)
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-@mcp.tool
+@mcp.tool(title="Get Today", annotations=_annotations("Get Today", READ))
 async def get_today(limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos due today
 
@@ -214,11 +298,10 @@ async def get_today(limit: int = None, offset: int = 0) -> ToolResult:
         todos = things.today(include_items=True)
     except TypeError:
         todos = _today_fallback()
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-@mcp.tool
+@mcp.tool(title="Get Upcoming", annotations=_annotations("Get Upcoming", READ))
 async def get_upcoming(limit: int = None, offset: int = 0) -> ToolResult:
     """Get upcoming todos
 
@@ -230,11 +313,10 @@ async def get_upcoming(limit: int = None, offset: int = 0) -> ToolResult:
     if err:
         return _error_result(err)
     todos = things.upcoming(include_items=True)
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-@mcp.tool
+@mcp.tool(title="Get Anytime", annotations=_annotations("Get Anytime", READ))
 async def get_anytime(limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos from Anytime list
 
@@ -246,11 +328,10 @@ async def get_anytime(limit: int = None, offset: int = 0) -> ToolResult:
     if err:
         return _error_result(err)
     todos = things.anytime(include_items=True)
-    # Filter out tasks from Someday projects, then paginate
     todos = filter_someday_project_tasks(todos or [])
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-@mcp.tool
+@mcp.tool(title="Get Someday", annotations=_annotations("Get Someday", READ))
 async def get_someday(limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos from Someday list, including tasks in Someday projects
 
@@ -287,6 +368,13 @@ def _parse_logbook_period(period: str):
     return timedelta(days=int(match.group(1)) * _LOGBOOK_PERIOD_DAYS[match.group(2)])
 
 
+def _invalid_period_error(period, first_example):
+    return _error_result(
+        f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
+        f"e.g. '{first_example}', '2w', '3m', '1y'."
+    )
+
+
 def _item_datetime(todo, key):
     """Parse a todo's local-time date field (e.g. 'stop_date', 'created') into a
     naive datetime, or None if absent/unparseable."""
@@ -299,12 +387,7 @@ def _item_datetime(todo, key):
         return None
 
 
-def _stop_datetime(todo):
-    """Parse a todo's stop_date into a naive datetime, or None if absent/unparseable."""
-    return _item_datetime(todo, 'stop_date')
-
-
-@mcp.tool
+@mcp.tool(title="Get Logbook", annotations=_annotations("Get Logbook", READ))
 async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
                       project_uuid: str = None) -> ToolResult:
     """Get completed and canceled todos from Logbook, defaults to last 7 days, optionally filtered by project
@@ -326,18 +409,19 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
     # completed and canceled tasks, so query both statuses.
     delta = _parse_logbook_period(period)
     if delta is None:
-        return _error_result(
-            f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
-            "e.g. '7d', '2w', '3m', '1y'."
-        )
+        return _invalid_period_error(period, '7d')
 
     cutoff = datetime.now() - delta
+    # things.py compares stop_date as a local date, so this day-level bound
+    # only drops tasks the exact datetime check below would drop anyway.
+    since = f">={cutoff.date().isoformat()}"
     logged = []
     for status in ('completed', 'canceled'):
-        logged.extend(things.tasks(status=status, include_items=True, project=project_uuid) or [])
+        logged.extend(things.tasks(status=status, include_items=True,
+                                   project=project_uuid, stop_date=since) or [])
     in_window = []
     for todo in logged:
-        stopped = _stop_datetime(todo)
+        stopped = _item_datetime(todo, 'stop_date')
         if stopped is not None and stopped >= cutoff:
             in_window.append((stopped, todo))
     in_window.sort(key=lambda pair: pair[0], reverse=True)
@@ -345,7 +429,7 @@ async def get_logbook(period: str = "7d", limit: int = 50, offset: int = 0,
 
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-@mcp.tool
+@mcp.tool(title="Get Trash", annotations=_annotations("Get Trash", READ))
 async def get_trash(limit: int = None, offset: int = 0) -> ToolResult:
     """Get trashed todos
 
@@ -359,8 +443,7 @@ async def get_trash(limit: int = None, offset: int = 0) -> ToolResult:
     todos = things.trash(include_items=True)
     return _paginate_result(todos, format_todo, limit, offset, "No items found")
 
-# Basic operations
-@mcp.tool
+@mcp.tool(title="Get To-Dos", annotations=_annotations("Get To-Dos", READ))
 async def get_todos(project_uuid: str = None, include_items: bool = True,
                     limit: int = None, offset: int = 0) -> ToolResult:
     """Get todos from Things, optionally filtered by project
@@ -385,7 +468,7 @@ async def get_todos(project_uuid: str = None, include_items: bool = True,
     todos = things.todos(project=project_uuid, start=None, include_items=include_items)
     return _paginate_result(todos, format_todo, limit, offset, "No todos found")
 
-@mcp.tool
+@mcp.tool(title="Get Projects", annotations=_annotations("Get Projects", READ))
 async def get_projects(include_items: bool = False, limit: int = None, offset: int = 0) -> ToolResult:
     """Get all projects from Things
 
@@ -403,7 +486,7 @@ async def get_projects(include_items: bool = False, limit: int = None, offset: i
         limit, offset, "No projects found"
     )
 
-@mcp.tool
+@mcp.tool(title="Get Areas", annotations=_annotations("Get Areas", READ))
 async def get_areas(include_items: bool = False, limit: int = None, offset: int = 0) -> ToolResult:
     """Get all areas from Things
 
@@ -421,8 +504,7 @@ async def get_areas(include_items: bool = False, limit: int = None, offset: int 
         limit, offset, "No areas found"
     )
 
-# Tag operations
-@mcp.tool
+@mcp.tool(title="Get Tags", annotations=_annotations("Get Tags", READ))
 async def get_tags(include_items: bool = False, limit: int = None, offset: int = 0) -> ToolResult:
     """Get all tags
 
@@ -440,7 +522,7 @@ async def get_tags(include_items: bool = False, limit: int = None, offset: int =
         limit, offset, "No tags found"
     )
 
-@mcp.tool
+@mcp.tool(title="Get Tagged Items", annotations=_annotations("Get Tagged Items", READ))
 async def get_tagged_items(tag: str, limit: int = None, offset: int = 0) -> ToolResult:
     """Get items with a specific tag
 
@@ -455,7 +537,7 @@ async def get_tagged_items(tag: str, limit: int = None, offset: int = 0) -> Tool
     todos = things.todos(tag=tag, include_items=True)
     return _paginate_result(todos, format_todo, limit, offset, f"No items found with tag '{tag}'")
 
-@mcp.tool
+@mcp.tool(title="Get Tag Usage", annotations=_annotations("Get Tag Usage", READ))
 async def get_tag_usage(only_unused: bool = False) -> str:
     """Report how many items use each tag, sorted by usage (highest first).
 
@@ -472,12 +554,14 @@ async def get_tag_usage(only_unused: bool = False) -> str:
     if not tags:
         return "No tags found"
 
-    rows = []
-    for tag in tags:
-        title = tag['title']
-        open_count = len(things.todos(tag=title) or [])
-        all_count = len(things.tasks(tag=title, status=None) or [])
-        rows.append((title, open_count, all_count))
+    open_counts, all_counts = Counter(), Counter()
+    for item in things.tasks(status=None) or []:
+        is_open = item.get('type') == 'to-do' and item.get('status') == 'incomplete'
+        for title in item.get('tags') or []:
+            all_counts[title] += 1
+            if is_open:
+                open_counts[title] += 1
+    rows = [(tag['title'], open_counts[tag['title']], all_counts[tag['title']]) for tag in tags]
 
     if only_unused:
         rows = [r for r in rows if r[2] == 0]
@@ -489,7 +573,7 @@ async def get_tag_usage(only_unused: bool = False) -> str:
 
     return "\n".join(f"{name}: {open_c} open, {all_c} total" for name, open_c, all_c in rows)
 
-@mcp.tool
+@mcp.tool(title="Get Headings", annotations=_annotations("Get Headings", READ))
 async def get_headings(project_uuid: str = None, limit: int = None, offset: int = 0) -> ToolResult:
     """Get headings from Things
 
@@ -511,8 +595,7 @@ async def get_headings(project_uuid: str = None, limit: int = None, offset: int 
 
     return _paginate_result(headings, format_heading, limit, offset, "No headings found")
 
-# Search operations
-@mcp.tool
+@mcp.tool(title="Find To-Dos", annotations=_annotations("Find To-Dos", READ))
 async def search_todos(query: str, limit: int = None, offset: int = 0) -> ToolResult:
     """Search todos by title or notes
 
@@ -527,7 +610,7 @@ async def search_todos(query: str, limit: int = None, offset: int = 0) -> ToolRe
     todos = things.search(query, include_items=True)
     return _paginate_result(todos, format_todo, limit, offset, f"No todos found matching '{query}'")
 
-@mcp.tool
+@mcp.tool(title="Find Items", annotations=_annotations("Find Items", READ))
 async def search_advanced(
     status: str = None,
     start_date: str = None,
@@ -560,23 +643,9 @@ async def search_advanced(
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    search_params = {}
-    if status:
-        search_params["status"] = status
-    if start_date:
-        search_params["start_date"] = start_date
-    if stop_date:
-        search_params["stop_date"] = stop_date
-    if deadline:
-        search_params["deadline"] = deadline
-    if tag:
-        search_params["tag"] = tag
-    if area:
-        search_params["area"] = area
-    if project:
-        search_params["project"] = project
-    if last:
-        search_params["last"] = last
+    filters = dict(status=status, start_date=start_date, stop_date=stop_date,
+                   deadline=deadline, tag=tag, area=area, project=project, last=last)
+    search_params = {k: v for k, v in filters.items() if v}
 
     if type:
         # Use things.tasks() when type is specified since things.todos()
@@ -586,8 +655,7 @@ async def search_advanced(
         todos = things.todos(include_items=True, **search_params)
     return _paginate_result(todos, format_todo, limit, offset, "No matching todos found")
 
-# Recent items
-@mcp.tool
+@mcp.tool(title="Get Recent Items", annotations=_annotations("Get Recent Items", READ))
 async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolResult:
     """Get open (incomplete) items created within a rolling time window, newest first
 
@@ -601,10 +669,7 @@ async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolRes
         return _error_result(err)
     delta = _parse_logbook_period(period)
     if delta is None:
-        return _error_result(
-            f"Invalid period {period!r}. Use a number followed by d/w/m/y, "
-            "e.g. '1d', '2w', '3m', '1y'."
-        )
+        return _invalid_period_error(period, '1d')
     # things.last() compares the local-time creation date against SQLite's
     # UTC 'now', so its window is skewed by the UTC offset (west of UTC, '1d'
     # misses items from earlier in the day). It also rejects months. Over-fetch
@@ -615,8 +680,7 @@ async def get_recent(period: str, limit: int = None, offset: int = 0) -> ToolRes
              if (created := _item_datetime(t, 'created')) is not None and created >= cutoff]
     return _paginate_result(todos, format_todo, limit, offset, f"No items found in the last {period}")
 
-# Things URL Scheme tools
-@mcp.tool
+@mcp.tool(title="Create To-Do", annotations=_annotations("Create To-Do", CREATE))
 async def add_todo(
     title: str,
     notes: str = None,
@@ -634,10 +698,11 @@ async def add_todo(
     Args:
         title: Title of the todo
         notes: Notes for the todo
-        when: When to schedule the todo (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: When to schedule the todo (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the todo (YYYY-MM-DD)
-        tags: Tags to apply to the todo
+        tags: Tags to apply to the todo. Only tags that already exist in Things are applied
         checklist_items: Checklist items to add
         list_id: ID of project/area to add to
         list_title: Title of project/area to add to
@@ -657,9 +722,9 @@ async def add_todo(
         heading_id=heading_id
     )
     url_scheme.execute_url(url)
-    return f"Created new todo: {title}"
+    return f"Created new todo: {title}" + _skipped_tags_note(tags)
 
-@mcp.tool
+@mcp.tool(title="Create Area", annotations=_annotations("Create Area", CREATE))
 async def add_area(title: str) -> str:
     """Create a new Area in Things 3
 
@@ -672,7 +737,7 @@ async def add_area(title: str) -> str:
     area_id = url_scheme.add_area(title=title)
     return f"Created new area: {title} (id: {area_id})"
 
-@mcp.tool
+@mcp.tool(title="Edit Area", annotations=_annotations("Edit Area", EDIT))
 async def update_area(id: str, title: str = None, tags: List[str] = None) -> str:
     """Update an existing Area in Things 3 (rename and/or set tags)
 
@@ -697,9 +762,9 @@ async def update_area(id: str, title: str = None, tags: List[str] = None) -> str
         changed.append(f"title={title!r}")
     if tags is not None:
         changed.append(f"tags={tags}")
-    return f"Updated area {id}: {', '.join(changed)}"
+    return f"Updated area {id}: {', '.join(changed)}" + _skipped_tags_note(tags)
 
-@mcp.tool
+@mcp.tool(title="Create Project", annotations=_annotations("Create Project", CREATE))
 async def add_project(
     title: str,
     notes: str = None,
@@ -715,10 +780,11 @@ async def add_project(
     Args:
         title: Title of the project
         notes: Notes for the project
-        when: When to schedule the project (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: When to schedule the project (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the project (YYYY-MM-DD)
-        tags: Tags to apply to the project
+        tags: Tags to apply to the project. Only tags that already exist in Things are applied
         area_id: ID of area to add to
         area_title: Title of area to add to
         todos: Initial todos to create in the project
@@ -734,9 +800,9 @@ async def add_project(
         todos=todos
     )
     url_scheme.execute_url(url)
-    return f"Created new project: {title}"
+    return f"Created new project: {title}" + _skipped_tags_note(tags)
 
-@mcp.tool
+@mcp.tool(title="Edit To-Do", annotations=_annotations("Edit To-Do", EDIT))
 async def update_todo(
     id: str,
     title: str = None,
@@ -761,11 +827,12 @@ async def update_todo(
         id: ID of the todo to update
         title: New title
         notes: New notes
-        when: New schedule (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: New schedule (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
-        tags: New tags (replaces all existing tags)
-        add_tags: Tags to append without removing existing tags
+        tags: New tags (replaces all existing tags). Only tags that already exist in Things are applied
+        add_tags: Tags to append without removing existing tags. Only tags that already exist in Things are applied
         completed: Mark as completed
         canceled: Mark as canceled
         list: The title of a project or area to move the to-do into
@@ -777,28 +844,33 @@ async def update_todo(
         prepend_checklist_items: Add these items to the start of the existing checklist
         append_checklist_items: Add these items to the end of the existing checklist
     """
-    url = url_scheme.update_todo(
-        id=id,
-        title=title,
-        notes=notes,
-        when=when,
-        deadline=deadline,
-        tags=tags,
-        add_tags=add_tags,
-        completed=completed,
-        canceled=canceled,
-        list=list,
-        list_id=list_id,
-        heading=heading,
-        heading_id=heading_id,
-        checklist_items=checklist_items,
-        prepend_checklist_items=prepend_checklist_items,
-        append_checklist_items=append_checklist_items,
-    )
+    if error := _wrong_type_error(id, 'to-do'):
+        return error
+    try:
+        url = url_scheme.update_todo(
+            id=id,
+            title=title,
+            notes=notes,
+            when=when,
+            deadline=deadline,
+            tags=tags,
+            add_tags=add_tags,
+            completed=completed,
+            canceled=canceled,
+            list=list,
+            list_id=list_id,
+            heading=heading,
+            heading_id=heading_id,
+            checklist_items=checklist_items,
+            prepend_checklist_items=prepend_checklist_items,
+            append_checklist_items=append_checklist_items,
+        )
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
     url_scheme.execute_url(url)
-    return f"Updated todo with ID: {id}"
+    return f"Updated todo with ID: {id}" + _skipped_tags_note(tags, add_tags)
 
-@mcp.tool
+@mcp.tool(title="Edit To-Dos", annotations=_annotations("Edit To-Dos", EDIT))
 async def bulk_update_todos(
     ids: List[str],
     list: str = None,
@@ -827,9 +899,10 @@ async def bulk_update_todos(
         ids: UUIDs of todos to update
         list: Project/area title to move all into
         list_id: Project/area UUID to move all into (takes precedence over list)
-        tags: Replace tags on all (existing tags removed)
-        add_tags: Append tags to all (existing tags preserved)
-        when: Reschedule all (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD)
+        tags: Replace tags on all (existing tags removed). Only tags that already exist in Things are applied
+        add_tags: Append tags to all (existing tags preserved). Only tags that already exist in Things are applied
+        when: Reschedule all (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days")
         deadline: Set deadline on all (YYYY-MM-DD)
         heading: Move all under this heading title
         heading_id: Move all under this heading UUID (takes precedence over heading)
@@ -864,12 +937,14 @@ async def bulk_update_todos(
     if not attributes:
         return "No changes specified — pass at least one attribute (list, tags, when, …)."
 
-    token = things.token()
-    if not token:
-        return (
-            "THINGS_AUTH_TOKEN not configured. Bulk updates require it. "
-            "Enable in Things → Settings → General → Manage."
-        )
+    errors = [e for e in (_wrong_type_error(uid, 'to-do') for uid in ids) if e]
+    if errors:
+        return "Nothing was updated.\n" + "\n".join(errors)
+
+    try:
+        token = url_scheme.require_auth_token()
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
 
     payload = [
         {"type": "to-do", "operation": "update", "id": uid, "attributes": attributes}
@@ -877,9 +952,9 @@ async def bulk_update_todos(
     ]
     url = url_scheme.json_command(payload, auth_token=token)
     url_scheme.execute_url(url)
-    return f"Submitted bulk update for {len(ids)} todos"
+    return f"Submitted bulk update for {len(ids)} todos" + _skipped_tags_note(tags, add_tags)
 
-@mcp.tool
+@mcp.tool(title="Edit Project", annotations=_annotations("Edit Project", EDIT))
 async def update_project(
     id: str,
     title: str = None,
@@ -888,7 +963,9 @@ async def update_project(
     deadline: str = None,
     tags: List[str] = None,
     completed: bool = None,
-    canceled: bool = None
+    canceled: bool = None,
+    area: str = None,
+    area_id: str = None,
 ) -> str:
     """Update an existing project in Things
 
@@ -896,27 +973,37 @@ async def update_project(
         id: ID of the project to update
         title: New title
         notes: New notes
-        when: New schedule (today, tomorrow, evening, anytime, someday, or YYYY-MM-DD).
+        when: New schedule (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
+            or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
-        tags: New tags
+        tags: New tags. Only tags that already exist in Things are applied
         completed: Mark as completed
         canceled: Mark as canceled
+        area: The title of an area to move the project into
+        area_id: The ID of an area to move the project into (takes precedence over area)
     """
-    url = url_scheme.update_project(
-        id=id,
-        title=title,
-        notes=notes,
-        when=when,
-        deadline=deadline,
-        tags=tags,
-        completed=completed,
-        canceled=canceled
-    )
+    if error := _wrong_type_error(id, 'project'):
+        return error
+    try:
+        url = url_scheme.update_project(
+            id=id,
+            title=title,
+            notes=notes,
+            when=when,
+            deadline=deadline,
+            tags=tags,
+            completed=completed,
+            canceled=canceled,
+            area=area,
+            area_id=area_id,
+        )
+    except url_scheme.AuthTokenUnavailable as e:
+        return str(e)
     url_scheme.execute_url(url)
-    return f"Updated project with ID: {id}"
+    return f"Updated project with ID: {id}" + _skipped_tags_note(tags)
 
-@mcp.tool
+@mcp.tool(title="Show Items", annotations=_annotations("Show Items", SHOW))
 async def show_item(
     id: str,
     query: str = None,
@@ -937,7 +1024,7 @@ async def show_item(
     url_scheme.execute_url(url)
     return f"Showing item: {id}"
 
-@mcp.tool
+@mcp.tool(title="Search in Things", annotations=_annotations("Search in Things", SHOW))
 async def search_items(query: str) -> str:
     """Search for items in Things
 

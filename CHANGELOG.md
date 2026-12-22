@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Move a Project to Another Area** (#55): `update_project` takes `area` and `area_id`, the Things URL scheme's `update-project` parameters for moving a project into an area.
+- **Tool Titles and Annotations**: Every tool now has a human-readable title (e.g. "Create To-Do", "Find Items", "Edit Project", following the names of Things' own Shortcuts actions) and MCP behavior hints: `readOnlyHint` on the 17 read tools, `destructiveHint` on the update tools, and `openWorldHint: false` throughout. Clients such as Claude now show "Create To-Do" instead of `add_todo`, and can group read-only tools apart from ones that change data.
+
+### Bug fixes
+
+- **Skipped Tags Are Reported**: Things silently ignores tags that don't exist, so the add and update tools reported success while a tag was never applied. They still make the other changes, and the reply now names the tags that were skipped.
+- **Things URLs No Longer Go Through a Shell** (from #76, by Willian Zhang): `execute_url` ran `open -g` inside `osascript do shell script`, so `/bin/sh` parsed every URL, and its fallback could run a URL a second time and create a duplicate item. It now calls `open -g` directly with the URL as an argument, once.
+- **Updates Check the Item Type First** (#55): Things ignores an update whose ID belongs to another kind of item and shows a "does not exist" alert that never reaches the caller, so `update_todo` used to report "Updated" for a project or heading ID while nothing changed. `update_todo`, `update_project` and `bulk_update_todos` now look the ID up first and return an error naming the right tool (or saying the URL scheme can't update that kind of item, such as a heading) without sending anything. An unknown ID returns "No item with ID … found". If the database can't be read, the check is skipped and the update goes ahead as before.
+- **Project Children No Longer Listed Twice in Structured Output** (#61): `get_anytime` and `get_today` returned a project's children both at the top level and again under the project's `items`. The nested copy is now dropped when the same child is listed at the top level, so `count`/`total` and the payload size are no longer inflated. A child that isn't listed at the top level stays nested.
+- **Updates No Longer Report False Success Without an Auth Token**: Things ignores `update` and `update-project` URLs that lack the auth token. `update_todo` and `update_project` used to send them anyway and report "Updated…". They now stop before sending and say how to enable the token, as `bulk_update_todos` already did. All three share one check, which also catches a token that can't be read at all, and one message. The bulk message no longer names a `THINGS_AUTH_TOKEN` setting that doesn't exist.
+
+### Documentation
+
+- **Reads Blocked by macOS Privacy Protection** (#62): a Troubleshooting entry for reads that fail with "unable to open database file" while writes work, with the HTTP-transport fix and the per-binary permission alternative.
+- **Natural-Language `when` and `reminder_time`** (#63): the `when` descriptions on the add and update tools now say Things accepts English phrases such as "next tuesday", and the README says reads return a reminder as `reminder_time`.
+
+### Maintenance
+
+- **FastMCP 4.x**: Upgraded from FastMCP 3.4 to 4.2.10 (`fastmcp>=4.2.10,<5`). The only code change is the `ToolResult` import, which moved from `fastmcp.tools.tool` to `fastmcp.tools`. Tool names, descriptions and output are unchanged, checked over stdio and HTTP with a real MCP client. Tool input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. FastMCP 4 negotiates the protocol version per connection, so clients on the older protocol still connect.
+- **Fewer database queries**: `get_logbook` asks things.py only for tasks completed inside the window instead of reading the whole Logbook. `get_tag_usage` counts tags from one query instead of two per tag. List tools look up each shared project, heading and area once per call. Output is unchanged.
+
 ## v0.8.2 - 2026-10-25
 
 ### Bug fixes
@@ -34,11 +59,11 @@
 - **Add Area Creation**: New `add_area` tool creates Areas in Things 3. Since the Things URL scheme has no `add-area` command, this uses AppleScript (`make new area with properties {name:...}`) and returns the new Area's UUID. Title strings are escaped to prevent AppleScript injection. ([#45][p45])
 - **Update Area**: New `update_area` tool renames an Area and/or sets its tags, also via AppleScript. Only provided fields are changed. There is intentionally no `delete_area` tool: deleting an Area in Things also deletes every project it contains.
 - **Response Pagination**: The list and search read tools now accept optional `limit` and `offset` parameters, so large Things lists can be inspected in chunks instead of returning everything at once. Default behaviour is unchanged when no pagination is passed; otherwise a `Showing X-Y of Z items` header is added, and an out-of-range `offset` is reported distinctly from an empty result. ([#41][p41])
-- **Structured Responses**: The 16 list/search read tools now return both the human-readable text (unchanged) and machine-readable `structured_content` — the raw item dicts plus `count`/`total`/`offset`/`limit` metadata — so MCP clients can consume either form. Built on FastMCP 3.x's native `ToolResult`/structured-output support (inspired by but supersedes the approach in [#40][p40]). The structured items are the same data the text renders (full item dicts, including nested checklist / sub-items), coerced to JSON-safe values (e.g. dates → ISO strings). Use `limit` to bound large lists — it shrinks both the text and structured channels together.
+- **Structured Responses**: The 16 list/search read tools now return both the human-readable text (unchanged) and machine-readable `structured_content` (the raw item dicts plus `count`/`total`/`offset`/`limit` metadata), so MCP clients can consume either form. Built on FastMCP 3.x's native `ToolResult`/structured-output support (inspired by but supersedes the approach in [#40][p40]). The structured items are the same data the text renders (full item dicts, including nested checklist / sub-items), coerced to JSON-safe values (e.g. dates → ISO strings). Use `limit` to bound large lists. It shrinks both the text and structured channels together.
 
 ### Maintenance
 
-- **FastMCP 3.x**: Migrated to FastMCP 3.x. The dependency pin was an open-ended `fastmcp>=2.0.0`, so fresh installs were already resolving FastMCP 3.x untested; the pin is now bounded to `fastmcp>=3.0.0,<4`. Runtime behaviour is unchanged — in 3.x the `@mcp.tool` decorator returns the original function, so the test suite was updated to call tool functions directly instead of via the removed `.fn` accessor. All 155 tests pass under FastMCP 3.4.0.
+- **FastMCP 3.x**: Migrated to FastMCP 3.x. The dependency pin was an open-ended `fastmcp>=2.0.0`, so fresh installs were already resolving FastMCP 3.x untested; the pin is now bounded to `fastmcp>=3.0.0,<4`. Runtime behaviour is unchanged. In 3.x the `@mcp.tool` decorator returns the original function, so the test suite was updated to call tool functions directly instead of via the removed `.fn` accessor. All 155 tests pass under FastMCP 3.4.0.
 
 [p45]: https://github.com/hald/things-mcp/pull/45
 [p41]: https://github.com/hald/things-mcp/pull/41
