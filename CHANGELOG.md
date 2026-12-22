@@ -1,35 +1,48 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 - Unreleased
 
-### Security
+Cultured Code now has an [official MCP server for Things](https://culturedcode.com/things/help/mcp/), in public beta since Things 3.26. This is planned as the last feature release of things-mcp. It collects the open contributions, with thanks to everyone who sent them.
 
-- **HTTP Transport Requires a Bearer Token** (#76, by Willian Zhang): HTTP mode previously had no authentication, so any process or host that could reach the port could read and change the whole Things database. It now requires `THINGS_MCP_AUTH_TOKEN` (at least 32 characters), refuses to start without it, and rejects requests without a matching `Authorization: Bearer` header. The README example no longer binds to `0.0.0.0`. **Breaking for HTTP users**: set the token on the server and in your client.
+### Breaking change (HTTP mode only)
+
+- **HTTP Requires a Bearer Token**: HTTP mode had no authentication, so anything that could reach the port could read and change the whole Things database. It now needs `THINGS_MCP_AUTH_TOKEN` (at least 32 characters), refuses to start without it, and answers `401` to requests without a matching `Authorization: Bearer` header. Set the token on the server and in your client. The default stdio mode and the `.mcpb` bundle are unaffected. ([#76][p76], thanks @Willian-Zhang)
 
 ### Features
 
-- **Move a Project to Another Area** (#55): `update_project` takes `area` and `area_id`, the Things URL scheme's `update-project` parameters for moving a project into an area.
-- **Tool Titles and Annotations**: Every tool now has a human-readable title (e.g. "Create To-Do", "Find Items", "Edit Project", following the names of Things' own Shortcuts actions) and MCP behavior hints: `readOnlyHint` on the 17 read tools, `destructiveHint` on the update tools, and `openWorldHint: false` throughout. Clients such as Claude now show "Create To-Do" instead of `add_todo`, and can group read-only tools apart from ones that change data.
-- **Repeating To-Dos**: New `get_repeating_templates` tool lists the templates of repeating to-dos, sorted by the date Things will generate the next instance, and `get_upcoming` now includes each template whose next instance is in the future. Both read through things.py 1.1.0's `is_repeating_template` option and `next_instance_start_date` field; the text output shows `Repeating: next instance YYYY-MM-DD` in place of the stored "Someday" list. (#57, #79, by Chad Timblin; follows up #71)
+- **Repeating To-Dos**: New `get_repeating_templates` tool lists repeating to-dos by the date Things will create the next copy, and `get_upcoming` now includes each one whose next copy is in the future. ([#57][i57], [#67][i67] / [#79][p79], thanks @spongetimblin, following up on [#71][p71] by @JackIABishop)
+- **Move a Project to Another Area**: `update_project` takes `area` and `area_id`. ([#55][i55] / [#82][p82], thanks @willhains and @chrismessina)
+- **Tool Titles and Annotations**: Every tool has a readable title (such as "Create To-Do" instead of `add_todo`) and MCP hints that tell clients which tools only read, which create and which edit. Some clients may ask for confirmation more often on the edit tools. ([#80][p80], thanks @mbmccormick)
 
 ### Bug fixes
 
-- **Skipped Tags Are Reported**: Things silently ignores tags that don't exist, so the add and update tools reported success while a tag was never applied. They still make the other changes, and the reply now names the tags that were skipped.
-- **Things URLs No Longer Go Through a Shell** (from #76, by Willian Zhang): `execute_url` ran `open -g` inside `osascript do shell script`, so `/bin/sh` parsed every URL, and its fallback could run a URL a second time and create a duplicate item. It now calls `open -g` directly with the URL as an argument, once.
-- **Updates Check the Item Type First** (#55): Things ignores an update whose ID belongs to another kind of item and shows a "does not exist" alert that never reaches the caller, so `update_todo` used to report "Updated" for a project or heading ID while nothing changed. `update_todo`, `update_project` and `bulk_update_todos` now look the ID up first and return an error naming the right tool (or saying the URL scheme can't update that kind of item, such as a heading) without sending anything. An unknown ID returns "No item with ID … found". If the database can't be read, the check is skipped and the update goes ahead as before.
-- **Project Children No Longer Listed Twice in Structured Output** (#61): `get_anytime` and `get_today` returned a project's children both at the top level and again under the project's `items`. The nested copy is now dropped when the same child is listed at the top level, so `count`/`total` and the payload size are no longer inflated. A child that isn't listed at the top level stays nested.
-- **Updates No Longer Report False Success Without an Auth Token**: Things ignores `update` and `update-project` URLs that lack the auth token. `update_todo` and `update_project` used to send them anyway and report "Updated…". They now stop before sending and say how to enable the token, as `bulk_update_todos` already did. All three share one check, which also catches a token that can't be read at all, and one message. The bulk message no longer names a `THINGS_AUTH_TOKEN` setting that doesn't exist.
+- **Updates No Longer Report False Success**: Things silently ignores some updates, and the tools answered "Updated" anyway. They now return an error, and send nothing, when the Things auth token is missing, when the ID doesn't exist or belongs to another kind of item, and when the ID is a repeating template and the change is to `when`, `deadline`, `completed` or `canceled`. If the database can't be read, the ID checks are skipped. ([#55][i55] / [#82][p82], thanks @willhains and @chrismessina)
+- **Skipped Tags Are Reported**: Things applies only tags that already exist. The add and update tools still make the other changes, and the reply now names the tags that were skipped. ([#82][p82], thanks @chrismessina)
+- **Project Children No Longer Listed Twice**: The structured output of the list tools drops the nested copy of a to-do that is also listed at the top level, so payloads are smaller. ([#61][i61] / [#82][p82], thanks @ggfevans and @chrismessina)
+- **Things URLs No Longer Go Through a Shell**: URLs are passed straight to `open -g`, and a failed call is no longer retried, which could create an item twice. ([#76][p76], thanks @Willian-Zhang)
 
 ### Documentation
 
-- **Reads Blocked by macOS Privacy Protection** (#62): a Troubleshooting entry for reads that fail with "unable to open database file" while writes work, with the HTTP-transport fix and the per-binary permission alternative.
-- **Natural-Language `when` and `reminder_time`** (#63): the `when` descriptions on the add and update tools now say Things accepts English phrases such as "next tuesday", and the README says reads return a reminder as `reminder_time`.
+- **Reads Blocked by macOS Privacy Protection**: A Troubleshooting entry for reads that fail with "unable to open database file" while writes work. ([#62][i62] / [#82][p82], thanks @ggfevans and @chrismessina)
+- **Natural-Language `when` and `reminder_time`**: Both are now documented. ([#63][i63] / [#82][p82], thanks @ggfevans and @chrismessina)
 
 ### Maintenance
 
-- **FastMCP 4.x**: Upgraded from FastMCP 3.4 to 4.2.10 (`fastmcp>=4.2.10,<5`). The only code change is the `ToolResult` import, which moved from `fastmcp.tools.tool` to `fastmcp.tools`. Tool names, descriptions and output are unchanged, checked over stdio and HTTP with a real MCP client. Tool input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. FastMCP 4 negotiates the protocol version per connection, so clients on the older protocol still connect.
-- **Fewer database queries**: `get_logbook` asks things.py only for tasks completed inside the window instead of reading the whole Logbook. `get_tag_usage` counts tags from one query instead of two per tag. List tools look up each shared project, heading and area once per call. Output is unchanged.
-- **things.py 1.1.0**: The dependency moves from `things-py>=0.0.15` to `>=1.1.0`, the first release with the repeating-template option.
+- **FastMCP 4**: Upgraded from FastMCP 3.4 to 4.2 (`fastmcp>=4.2.10,<5`). Input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. ([#82][p82], thanks @chrismessina)
+- **things.py 1.1.0**: Now the minimum version, for repeating to-dos. ([#79][p79], thanks @spongetimblin)
+- **Fewer Database Queries**: `get_logbook` reads only the requested period instead of the whole Logbook, and tag counts and project, heading and area lookups are batched. ([#82][p82], thanks @chrismessina)
+
+[p71]: https://github.com/hald/things-mcp/pull/71
+[p76]: https://github.com/hald/things-mcp/pull/76
+[p79]: https://github.com/hald/things-mcp/pull/79
+[p80]: https://github.com/hald/things-mcp/pull/80
+[p82]: https://github.com/hald/things-mcp/pull/82
+[i55]: https://github.com/hald/things-mcp/issues/55
+[i57]: https://github.com/hald/things-mcp/issues/57
+[i61]: https://github.com/hald/things-mcp/issues/61
+[i62]: https://github.com/hald/things-mcp/issues/62
+[i63]: https://github.com/hald/things-mcp/issues/63
+[i67]: https://github.com/hald/things-mcp/issues/67
 
 ## v0.8.2 - 2026-10-25
 

@@ -375,7 +375,43 @@ Then call `search_todos` with `query: "Full Featured Todo"`.
 - [ ] Update succeeds
 - [ ] The structured item has **no** checklist items left (`checklist` is empty, `false`, or absent). Before the fix, `[]` was silently dropped and the 3 items stayed
 
-**Phase 4 Complete when:** Todo, project, and area update operations are all verified, and the checklist is preserved when omitted and cleared by an empty list.
+### 4.9 Move the Project to the Test Area
+Call `update_project` with:
+```
+id: "<UUID of Integration Test Project>"
+area_id: "<UUID of Integration Test Area>"
+```
+
+Then call `get_areas` with `include_items: true`.
+
+- [ ] The test project is listed under `[MCP-TEST] Integration Test Area - UPDATED`
+
+### 4.10 Wrong or Unknown IDs Are Refused
+- [ ] `update_todo` with the test **project's** UUID and `title: "[MCP-TEST] SHOULD NOT APPEAR"` returns an error that points to `update_project`
+- [ ] `update_todo` with `id: "no-such-id"` and the same title returns "No item with ID no-such-id found in Things."
+- [ ] `search_todos` with `query: "SHOULD NOT APPEAR"` finds nothing
+
+### 4.11 Skipped Tags Are Named
+Call `update_todo` with:
+```
+id: "<UUID of Basic Todo>"
+notes: "Notes changed, tag skipped"
+add_tags: ["mcp-test-no-such-tag"]
+```
+
+- [ ] The reply names `mcp-test-no-such-tag` as not applied
+- [ ] The notes did change
+
+### 4.12 Special Characters Arrive Intact
+Call `update_todo` with:
+```
+id: "<UUID of Basic Todo>"
+notes: "Quotes \" and ' then $(echo no) & 50% 2/13 ü"
+```
+
+- [ ] The notes read back exactly as sent
+
+**Phase 4 Complete when:** Todo, project, and area update operations are all verified, the checklist is preserved when omitted and cleared by an empty list, the project moved to the test area, wrong IDs were refused, and the skipped tag was named.
 
 ---
 
@@ -488,12 +524,15 @@ Report:
    - Confirm all test items appear with "Canceled" status
    - Confirm `[MCP-TEST] Full Featured Todo` shows no checklist (cleared in Phase 4.8)
 
-2. **Optional permanent cleanup:**
+2. **Things stayed in the background:**
+   - Confirm Things did not come to the front while the create and update steps ran
+
+3. **Optional permanent cleanup:**
    - In Logbook, select all `[MCP-TEST]` items
    - Press Cmd+Delete to permanently delete
    - Empty Trash if desired
 
-3. **Required: delete the test Area manually** (the MCP tools cannot remove Areas):
+4. **Required: delete the test Area manually** (the MCP tools cannot remove Areas):
    - In the Things sidebar, find `[MCP-TEST] Integration Test Area - UPDATED`
    - Right-click it → Delete (or select it and press Cmd+Delete)
    - Confirm it no longer appears in `get_areas`

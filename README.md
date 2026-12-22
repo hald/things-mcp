@@ -1,5 +1,10 @@
 # Things MCP Server
 
+> [!IMPORTANT]
+> **Things now has an official MCP server.** Cultured Code [announced it](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/) as a public beta with Things 3.26. If you're setting up MCP for Things today, start there: [setup instructions](https://culturedcode.com/things/help/mcp/).
+>
+> Version 0.9.0 is planned as the last feature release of this project. It still works, and you can keep using it while the official server is in beta. Thank you to everyone who contributed, reported issues, and used it.
+
 This [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server lets you use ChatGPT, Codex, Claude Desktop, and other MCP clients to interact with your task management data in [Things 3](https://culturedcode.com/things) from Cultured Code. You can ask your assistant to create tasks, analyze projects, help manage priorities, and more.
 
 This server uses the [Things.py](https://github.com/thingsapi/things.py) library and the [Things URL Scheme](https://culturedcode.com/things/help/url-scheme/).
@@ -262,7 +267,7 @@ If it's not working:
 3. **Reads fail with "unable to open database file", but adding to-dos works**
    - macOS privacy protection (TCC) guards the folder where Things keeps its database. Writes go through the Things URL scheme and don't need that folder, so `add-*` tools keep working. The update tools fail too, because the auth token is read from the database.
    - Claude Desktop starts MCP servers through a helper that doesn't pass on Claude's own permissions, so granting Full Disk Access to Claude doesn't help. Clients that start the server directly, such as Codex, use the permissions of the app itself.
-   - **Most reliable fix:** run the server over HTTP from an app that already has access, such as Terminal (`THINGS_MCP_TRANSPORT=http uvx things-mcp`), and connect your client to `http://127.0.0.1:8000/mcp` (no trailing slash: `/mcp/` answers with a redirect some clients don't follow). Claude Code connects directly with `claude mcp add --transport http things http://127.0.0.1:8000/mcp`. Clients that only speak stdio need a bridge such as `npx mcp-remote http://127.0.0.1:8000/mcp`.
+   - **Most reliable fix:** run the server over HTTP from an app that already has access, such as Terminal (`THINGS_MCP_TRANSPORT=http THINGS_MCP_AUTH_TOKEN=<token> uvx things-mcp`; see [HTTP Transport](#http-transport) for making a token), and connect your client to `http://127.0.0.1:8000/mcp` (no trailing slash: `/mcp/` answers with a redirect some clients don't follow). Claude Code connects directly with `claude mcp add --transport http things http://127.0.0.1:8000/mcp --header "Authorization: Bearer <token>"`. Clients that only speak stdio need a bridge such as `npx mcp-remote http://127.0.0.1:8000/mcp --header "Authorization: Bearer <token>"`.
    - **Alternative:** grant access to the Python or `uv` binary that runs the server, under System Settings → Privacy & Security → Files & Folders ("Data shared by Things and affiliated apps") or Full Disk Access. The grant breaks when uv or Homebrew replaces the binary, and recent macOS versions may refuse it for unsigned binaries.
 
 4. **Claude Desktop can't find `uvx`**
@@ -315,6 +320,9 @@ things-mcp/
 │   ├── test_formatters.py
 │   ├── test_things_server.py
 │   ├── test_things_server_headings.py
+│   ├── test_http_auth.py
+│   ├── test_repeating_templates.py
+│   ├── test_tool_annotations.py
 │   ├── test_someday_filtering.py
 │   └── test_mcp_server_filtering.py
 ├── docs/                # Documentation
@@ -329,7 +337,7 @@ things-mcp/
 
 By default, the server uses stdio transport for communication with MCP clients. For remote access scenarios, you can run the server with HTTP transport.
 
-HTTP mode gives full read and write access to your Things database, so it requires a bearer token. The server refuses to start in HTTP mode without one, and rejects requests that don't send it with `401`.
+HTTP mode gives full read and write access to your Things database, so since v0.9.0 it requires a bearer token. The server refuses to start in HTTP mode without one, and rejects requests that don't send it with `401`.
 
 #### Configuration
 
