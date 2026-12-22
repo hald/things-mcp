@@ -298,7 +298,8 @@ def update_todo(id: str, title: Optional[str] = None, notes: Optional[str] = Non
 def update_project(id: str, title: Optional[str] = None, notes: Optional[str] = None,
                    when: Optional[str] = None, deadline: Optional[str] = None,
                    tags: Optional[list[str]] = None, completed: Optional[bool] = None,
-                   canceled: Optional[bool] = None) -> str:
+                   canceled: Optional[bool] = None, area: Optional[str] = None,
+                   area_id: Optional[str] = None) -> str:
     """Construct URL to update an existing project.
 
     Args:
@@ -313,6 +314,8 @@ def update_project(id: str, title: Optional[str] = None, notes: Optional[str] = 
         tags: New tags (replaces existing)
         completed: Mark as completed
         canceled: Mark as canceled
+        area: Title of an area to move the project into
+        area_id: UUID of an area to move the project into (takes precedence over area)
     """
     params = {
         'id': id,
@@ -322,7 +325,9 @@ def update_project(id: str, title: Optional[str] = None, notes: Optional[str] = 
         'deadline': deadline,
         'tags': tags,
         'completed': completed,
-        'canceled': canceled
+        'canceled': canceled,
+        'area-id': area_id,
+        'area': area,
     }
     return construct_url('update-project', params)
 

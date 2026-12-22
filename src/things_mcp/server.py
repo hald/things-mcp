@@ -149,6 +149,33 @@ def _json_safe(items):
     return json.loads(json.dumps(items, default=str))
 
 
+_UPDATE_TOOL_FOR_TYPE = {'to-do': 'update_todo', 'project': 'update_project', 'area': 'update_area'}
+
+
+def _wrong_type_error(id: str, expected: str):
+    """Return an error message if `id` is not a `expected` item, else None.
+
+    Things silently ignores an update whose ID belongs to another kind of item
+    (it shows a "does not exist" alert, which never reaches the caller), so the
+    update tools check the type first. If the database can't be read, the check
+    is skipped and the update goes ahead as before.
+    """
+    try:
+        item = things.get(id)
+    except Exception:
+        return None
+    if item is None:
+        return f"No item with ID {id} found in Things."
+    kind = item.get('type')
+    if kind == expected:
+        return None
+    article = 'an' if str(kind)[:1] in 'aeiou' else 'a'
+    tool = _UPDATE_TOOL_FOR_TYPE.get(kind)
+    if tool:
+        return f"ID {id} is {article} {kind}, not a {expected}. Use {tool} to edit it."
+    return f"ID {id} is {article} {kind}, not a {expected}. Things' URL scheme can't update {article} {kind}."
+
+
 def _drop_nested_duplicates(items, top_level_uuids):
     """Drop nested children that also appear at the top level of the same result.
 
@@ -793,6 +820,8 @@ async def update_todo(
         prepend_checklist_items: Add these items to the start of the existing checklist
         append_checklist_items: Add these items to the end of the existing checklist
     """
+    if error := _wrong_type_error(id, 'to-do'):
+        return error
     try:
         url = url_scheme.update_todo(
             id=id,
@@ -883,6 +912,10 @@ async def bulk_update_todos(
     if not attributes:
         return "No changes specified — pass at least one attribute (list, tags, when, …)."
 
+    errors = [e for e in (_wrong_type_error(uid, 'to-do') for uid in ids) if e]
+    if errors:
+        return "Nothing was updated.\n" + "\n".join(errors)
+
     try:
         token = url_scheme.require_auth_token()
     except url_scheme.AuthTokenUnavailable as e:
@@ -905,7 +938,9 @@ async def update_project(
     deadline: str = None,
     tags: List[str] = None,
     completed: bool = None,
-    canceled: bool = None
+    canceled: bool = None,
+    area: str = None,
+    area_id: str = None,
 ) -> str:
     """Update an existing project in Things
 
@@ -919,7 +954,11 @@ async def update_project(
         tags: New tags
         completed: Mark as completed
         canceled: Mark as canceled
+        area: The title of an area to move the project into
+        area_id: The ID of an area to move the project into (takes precedence over area)
     """
+    if error := _wrong_type_error(id, 'project'):
+        return error
     try:
         url = url_scheme.update_project(
             id=id,
@@ -929,7 +968,9 @@ async def update_project(
             deadline=deadline,
             tags=tags,
             completed=completed,
-            canceled=canceled
+            canceled=canceled,
+            area=area,
+            area_id=area_id,
         )
     except url_scheme.AuthTokenUnavailable as e:
         return str(e)

@@ -161,7 +161,7 @@ After installation:
 - `update-area` - Update an existing Area: rename or set tags (via AppleScript)
 - `update-todo` - Update an existing todo
 - `bulk-update-todos` - Apply the same update to many todos in a single operation
-- `update-project` - Update an existing project
+- `update-project` - Update an existing project, including moving it to another area
 - `show-item` - Show a specific item or list in Things
 - `search-items` - Search for items in Things
 
@@ -208,6 +208,7 @@ Returns both completed and canceled items; each item's `status` tells them apart
 - `only_unused` (optional, default: false) - Return only tags that no item references (cleanup candidates)
 
 ### update-todo (checklist & tags)
+`id` must be a to-do. For a project ID the tool returns an error that points to `update-project` instead of sending an update Things would ignore; headings can't be updated through the URL scheme at all.
 - `tags` - Replace all tags on the todo
 - `add_tags` - Append tags without removing existing ones
 - `checklist_items` - Replace the entire checklist with this list; pass an empty list (`[]`) to clear it. Omit it to leave the checklist unchanged
@@ -223,6 +224,11 @@ Applies the same change to every todo in `ids` in a single operation. Requires t
 - `deadline` - Set deadline on all (YYYY-MM-DD)
 - `heading` / `heading_id` - Move all under a heading (by title or UUID)
 - `completed` / `canceled` - Mark all completed or canceled
+
+### update-project
+- `area` / `area_id` - Move the project into an area (by title or UUID; `area_id` takes precedence)
+
+`id` must be a project. For a to-do or area ID the tool returns an error that points to the right tool.
 
 ### Scheduling with Reminders (add-todo, add-project, update-todo, update-project)
 - `when` - Accepts multiple formats:

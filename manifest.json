@@ -115,7 +115,7 @@
     },
     {
       "name": "update_project",
-      "description": "Update an existing project"
+      "description": "Update an existing project, including moving it to another area"
     },
     {
       "name": "show_item",

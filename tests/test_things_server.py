@@ -12,6 +12,15 @@ from things_mcp.server import (
 from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
 
+@pytest.fixture
+def typed_items(mocker):
+    """things.get for the update tools' type check: IDs starting with 'p' are projects, others to-dos."""
+    return mocker.patch(
+        'things.get',
+        side_effect=lambda uid: {'uuid': uid, 'type': 'project' if uid.startswith('p') else 'to-do'},
+    )
+
+
 @pytest.mark.asyncio
 async def test_get_todos_includes_checklist(mocker, mock_todo):
     mock_things_todos = mocker.patch('things.todos')
@@ -486,7 +495,7 @@ async def test_bulk_update_todos_no_changes(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_missing_token(mocker):
+async def test_bulk_update_todos_missing_token(mocker, typed_items):
     mocker.patch('things.token', return_value=None)
     mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
     result = await bulk_update_todos(ids=["u1"], list="Shopping")
@@ -507,7 +516,7 @@ async def test_bulk_update_todos_missing_token(mocker):
     (update_project, {"id": "p1", "title": "New"}),
     (bulk_update_todos, {"ids": ["u1"], "list": "Shopping"}),
 ], ids=["update_todo", "update_project", "bulk_update_todos"])
-async def test_update_tools_stop_without_auth_token(mocker, tool, kwargs, token_patch):
+async def test_update_tools_stop_without_auth_token(mocker, typed_items, tool, kwargs, token_patch):
     """Without a token Things ignores the update, so the tool must not send it or claim success."""
     mocker.patch('things.token', **token_patch)
     mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
@@ -519,7 +528,7 @@ async def test_update_tools_stop_without_auth_token(mocker, tool, kwargs, token_
 
 
 @pytest.mark.asyncio
-async def test_update_todo_sends_token_when_present(mocker):
+async def test_update_todo_sends_token_when_present(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -530,7 +539,7 @@ async def test_update_todo_sends_token_when_present(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_moves_many_in_one_call(mocker):
+async def test_bulk_update_todos_moves_many_in_one_call(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -549,7 +558,7 @@ async def test_bulk_update_todos_moves_many_in_one_call(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_list_id_overrides_list_title(mocker):
+async def test_bulk_update_todos_list_id_overrides_list_title(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -561,7 +570,7 @@ async def test_bulk_update_todos_list_id_overrides_list_title(mocker):
 
 
 @pytest.mark.asyncio
-async def test_bulk_update_todos_complete_and_tag(mocker):
+async def test_bulk_update_todos_complete_and_tag(mocker, typed_items):
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -788,3 +797,66 @@ async def test_get_recent_rejects_invalid_period(mocker):
 
     assert 'Invalid period' in result
     mock_last.assert_not_called()
+
+
+# --- update tools check the item type (issue #55) -----------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, kwargs, item_type, expected", [
+    (update_todo, {"id": "x1", "notes": "n"}, "project", "ID x1 is a project, not a to-do. Use update_project to edit it."),
+    (update_todo, {"id": "x1", "notes": "n"}, "heading", "ID x1 is a heading, not a to-do. Things' URL scheme can't update a heading."),
+    (update_project, {"id": "x1", "notes": "n"}, "to-do", "ID x1 is a to-do, not a project. Use update_todo to edit it."),
+    (update_project, {"id": "x1", "notes": "n"}, "area", "ID x1 is an area, not a project. Use update_area to edit it."),
+], ids=["todo-got-project", "todo-got-heading", "project-got-todo", "project-got-area"])
+async def test_update_tools_refuse_the_wrong_item_type(mocker, tool, kwargs, item_type, expected):
+    """Things ignores an update whose ID is another kind of item, so the tool must say so instead of 'Updated'."""
+    mocker.patch('things.get', return_value={'uuid': 'x1', 'type': item_type})
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await tool(**kwargs) == expected
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_reports_unknown_id(mocker):
+    mocker.patch('things.get', return_value=None)
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await update_todo(id="gone", title="t") == "No item with ID gone found in Things."
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_todo_goes_ahead_when_type_cannot_be_read(mocker):
+    """An unreadable database skips the check rather than blocking the update."""
+    mocker.patch('things.get', side_effect=OSError("unable to open database file"))
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await update_todo(id="u1", title="t") == "Updated todo with ID: u1"
+    mock_execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_bulk_update_todos_sends_nothing_if_any_id_is_wrong(mocker):
+    mocker.patch('things.get', side_effect=lambda uid: {'uuid': uid, 'type': 'project' if uid == 'p9' else 'to-do'})
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    result = await bulk_update_todos(ids=["u1", "p9"], list="Shopping")
+
+    assert result == "Nothing was updated.\nID p9 is a project, not a to-do. Use update_project to edit it."
+    mock_execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_project_moves_to_area(mocker, typed_items):
+    mocker.patch('things.token', return_value='tok')
+    mock_execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    await update_project(id="p1", area="Work", area_id="area-uuid")
+
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(mock_execute.call_args[0][0]).query)
+    assert query["area-id"] == ["area-uuid"]
+    assert query["area"] == ["Work"]
