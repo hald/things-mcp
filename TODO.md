@@ -15,3 +15,8 @@ Found by comparing the code with the URL scheme (culturedcode.com/things/support
 - **Move URL attribute naming and token handling into `url_scheme`.** `bulk_update_todos` in `server.py` builds the hyphenated attribute names (`list-id`, `add-tags`, `heading-id`) and the precedence rules (`list_id` over `list`, `heading_id` over `heading`) itself. `url_scheme.update_todo` holds the same mapping for single updates. A `url_scheme.bulk_update_url(ids, **attrs)` helper would keep the mapping in one place. It must keep the current early-return messages and their order.
 - **A decorator for the pagination check.** Every read tool starts with the same three lines that call `_validate_pagination` and return `_error_result`. A decorator would change the signatures and descriptions FastMCP generates from each function, so it needs checking against FastMCP first.
 - **Record when the `get_today` fallback can go.** `_today_fallback` works around a things.py sort bug (#43) and catches any `TypeError` from `things.today()`. Note which things.py version fixes the bug, so the fallback can be removed then.
+
+## Found in live testing, not done
+
+- **`include_items` doesn't reach the structured output of `get_projects`.** The option only changes the text channel: `things.projects()` is called without it, so `structured_content` never has the projects' to-dos. Check `get_areas` for the same gap.
+- **`get_anytime` can be too large for a client.** With no `limit` it returns everything. On a database with about 500 Anytime items that was 325,000 characters of structured content plus 197,000 of text. A default limit would fix it but changes results for existing users.
