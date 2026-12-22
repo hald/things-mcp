@@ -72,10 +72,12 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
    - **test_things_server_headings.py** - Tests for heading functionality
    - **test_someday_filtering.py** - Tests for Someday project filtering
    - **test_mcp_server_filtering.py** - Integration tests for MCP server filtering
+   - **test_repeating_templates.py** - Tests for repeating to-do templates (`get_repeating_templates`, templates in `get_upcoming`)
 
 ## Key Implementation Details
 
 - Uses things.py library for reading Things SQLite database
+- **Repeating to-dos**: `get_repeating_templates` and `get_upcoming` read templates through `things.tasks(is_repeating_template=True)` / `things.upcoming()` (things.py 1.1.0+). The server never queries the Things SQLite file directly
 - Write operations use the Things URL scheme API, except Area create/update which use AppleScript (`osascript`)
 - FastMCP (4.x) provides the MCP protocol implementation. `ToolResult` is imported from `fastmcp.tools` (the 3.x path `fastmcp.tools.tool` no longer exists).
 - Read tools return a `ToolResult` (human-readable text + `structured_content`), and their error paths return one too, via `_error_result` (`structured_content` is `{"error": msg}`). Write tools and `get_tag_usage` return plain strings.

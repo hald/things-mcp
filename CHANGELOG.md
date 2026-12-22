@@ -6,6 +6,7 @@
 
 - **Move a Project to Another Area** (#55): `update_project` takes `area` and `area_id`, the Things URL scheme's `update-project` parameters for moving a project into an area.
 - **Tool Titles and Annotations**: Every tool now has a human-readable title (e.g. "Create To-Do", "Find Items", "Edit Project", following the names of Things' own Shortcuts actions) and MCP behavior hints: `readOnlyHint` on the 17 read tools, `destructiveHint` on the update tools, and `openWorldHint: false` throughout. Clients such as Claude now show "Create To-Do" instead of `add_todo`, and can group read-only tools apart from ones that change data.
+- **Repeating To-Dos**: New `get_repeating_templates` tool lists the templates of repeating to-dos, sorted by the date Things will generate the next instance, and `get_upcoming` now includes each template whose next instance is in the future. Both read through things.py 1.1.0's `is_repeating_template` option and `next_instance_start_date` field; the text output shows `Repeating: next instance YYYY-MM-DD` in place of the stored "Someday" list. (#57, #79, by Chad Timblin; follows up #71)
 
 ### Bug fixes
 
@@ -24,6 +25,7 @@
 
 - **FastMCP 4.x**: Upgraded from FastMCP 3.4 to 4.2.10 (`fastmcp>=4.2.10,<5`). The only code change is the `ToolResult` import, which moved from `fastmcp.tools.tool` to `fastmcp.tools`. Tool names, descriptions and output are unchanged, checked over stdio and HTTP with a real MCP client. Tool input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. FastMCP 4 negotiates the protocol version per connection, so clients on the older protocol still connect.
 - **Fewer database queries**: `get_logbook` asks things.py only for tasks completed inside the window instead of reading the whole Logbook. `get_tag_usage` counts tags from one query instead of two per tag. List tools look up each shared project, heading and area once per call. Output is unchanged.
+- **things.py 1.1.0**: The dependency moves from `things-py>=0.0.15` to `>=1.1.0`, the first release with the repeating-template option.
 
 ## v0.8.2 - 2026-10-25
 
