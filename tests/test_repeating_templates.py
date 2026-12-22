@@ -3,7 +3,10 @@
 import pytest
 from tests._helpers import tool_text
 from things_mcp.formatters import format_todo, format_repeating_template
-from things_mcp.server import get_repeating_templates, get_upcoming, _next_instance_sort_key
+from things_mcp.server import (
+    bulk_update_todos, get_repeating_templates, get_upcoming, update_project, update_todo,
+    _next_instance_sort_key,
+)
 
 
 @pytest.fixture
@@ -152,3 +155,58 @@ async def test_get_upcoming_formats_templates_from_things_py(mocker, mock_todo, 
     assert "Start Date: 2024-01-15" in text
     assert "Repeating: next instance 2030-01-06" in text
     assert result.structured_content['total'] == 2
+
+
+# --- updates Things would ignore on a template --------------------------------
+
+@pytest.fixture
+def updates(mocker):
+    """'tpl' is a repeating template, anything else an ordinary item; URLs are captured."""
+    mocker.patch('things.tasks', return_value=[{'uuid': 'tpl'}])
+    mocker.patch('things.token', return_value='tok')
+    return mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+
+@pytest.mark.parametrize("field, value", [
+    ("when", "today"), ("deadline", "2030-01-01"), ("completed", True), ("canceled", False),
+])
+@pytest.mark.parametrize("tool, kind", [(update_todo, "to-do"), (update_project, "project")])
+async def test_update_refuses_fields_things_ignores_on_a_template(mocker, updates, tool, kind, field, value):
+    mocker.patch('things.get', return_value={'uuid': 'tpl', 'type': kind})
+
+    result = await tool(id="tpl", title="new", **{field: value})
+
+    assert "ID tpl is the template of a repeating item" in result
+    assert f"can't change {field} on it" in result
+    updates.assert_not_called()
+
+
+async def test_update_allows_other_fields_on_a_template(mocker, updates):
+    mocker.patch('things.get', return_value={'uuid': 'tpl', 'type': 'to-do'})
+
+    assert await update_todo(id="tpl", notes="n") == "Updated todo with ID: tpl"
+    updates.assert_called_once()
+
+
+async def test_update_allows_completing_an_ordinary_todo(mocker, updates):
+    mocker.patch('things.get', return_value={'uuid': 'u1', 'type': 'to-do'})
+
+    assert await update_todo(id="u1", completed=True) == "Updated todo with ID: u1"
+    updates.assert_called_once()
+
+
+async def test_bulk_update_sends_nothing_if_an_id_is_a_template(mocker, updates):
+    mocker.patch('things.get', side_effect=lambda uid: {'uuid': uid, 'type': 'to-do'})
+
+    result = await bulk_update_todos(ids=["u1", "tpl"], completed=True)
+
+    assert result.startswith("Nothing was updated.\nID tpl is the template")
+    updates.assert_not_called()
+
+
+async def test_template_check_is_skipped_when_templates_cannot_be_read(mocker, updates):
+    mocker.patch('things.get', side_effect=OSError("unable to open database file"))
+    mocker.patch('things.tasks', side_effect=OSError("unable to open database file"))
+
+    assert await update_todo(id="tpl", completed=True) == "Updated todo with ID: tpl"
+    updates.assert_called_once()

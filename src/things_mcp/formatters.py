@@ -189,8 +189,9 @@ def format_repeating_template(template: dict) -> str:
     ``things.tasks(is_repeating_template=True)`` (things.py 1.1.0+).
 
     things.py omits ``next_instance_start_date`` when Things has no next
-    instance date for the template (a paused template, or one that repeats after completion while an instance is still open). Put the key back so format_todo knows it
-    has a template and says so instead of showing the stored "Someday" list.
+    instance date for the template (a paused template, or one that repeats after
+    completion while an instance is still open). Put the key back so format_todo
+    knows it has a template and says so instead of showing the stored "Someday" list.
     """
     return format_todo({
         **template,

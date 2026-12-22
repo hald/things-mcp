@@ -182,7 +182,7 @@ A repeating todo in Things is a template plus the instances Things generates fro
 - `get-upcoming` includes each template whose next instance is in the future, sorted by date alongside the scheduled todos
 - `get-repeating-templates` lists every template, sorted by next instance date, then title, with the ones that have no date last
 
-A template has no `start_date`. Its `next_instance_start_date` is the date Things will create the next instance; it is absent when Things has no next instance date (a paused template, or one that repeats after completion while an instance is still open). The text output shows this as `Repeating: next instance YYYY-MM-DD`, or `Repeating: no next instance scheduled`. The instances are what you complete or update; the template holds the repeat rule, which no tool here edits.
+A template has no `start_date`. Its `next_instance_start_date` is the date Things will create the next instance; it is absent when Things has no next instance date (a paused template, or one that repeats after completion while an instance is still open). The text output shows this as `Repeating: next instance YYYY-MM-DD`, or `Repeating: no next instance scheduled`. Complete or reschedule the instances, not the template: Things ignores `when`, `deadline`, `completed` and `canceled` on a template, so the update tools return an error for those instead. No tool here edits the repeat rule.
 
 ### get-todos
 - `project_uuid` (optional) - Filter todos by project

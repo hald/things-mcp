@@ -46,7 +46,6 @@ def _annotations(title, hints):
     return ToolAnnotations(title=title, **hints)
 
 
-
 class BearerTokenVerifier(TokenVerifier):
     """Accept HTTP requests whose bearer token matches a shared secret.
 
@@ -221,6 +220,30 @@ def _wrong_type_error(id: str, expected: str):
     return f"ID {id} is {article} {kind}, not a {expected}. Things' URL scheme can't update {article} {kind}."
 
 
+def _repeating_template_errors(ids, **fields):
+    """Return an error message for each ID that is a repeating item's template,
+    if any of `fields` is set.
+
+    The Things URL scheme docs say when, deadline, completed and canceled can't
+    be updated on repeating to-dos and projects, and Things doesn't report it.
+    Template IDs are easy to come by, since get_upcoming and
+    get_repeating_templates list them. If the templates can't be read, the
+    check is skipped.
+    """
+    blocked = [name for name, value in fields.items() if value is not None]
+    if not blocked:
+        return []
+    try:
+        templates = {t['uuid'] for t in things.tasks(is_repeating_template=True)}
+    except Exception:
+        return []
+    return [
+        f"ID {uid} is the template of a repeating item. Things' URL scheme can't change "
+        f"{', '.join(blocked)} on it. Edit it in Things, or update one of the to-dos it generated."
+        for uid in ids if uid in templates
+    ]
+
+
 def _skipped_tags_note(*tag_lists):
     """Return a sentence naming requested tags that Things will skip, or ''.
 
@@ -377,7 +400,8 @@ async def get_repeating_templates(limit: int = None, offset: int = 0) -> ToolRes
 
     Each template carries next_instance_start_date, the date Things will create
     the next real todo. It is absent when Things has no next instance date
-    (a paused template, or one that repeats after completion while an instance is still open). Templates sort by that date, those without one last, then by
+    (a paused template, or one that repeats after completion while an instance
+    is still open). Templates sort by that date, those without one last, then by
     title. The generated instances are ordinary todos and appear in the other
     list tools; templates appear only here and in get_upcoming.
 
@@ -924,6 +948,9 @@ async def update_todo(
     """
     if error := _wrong_type_error(id, 'to-do'):
         return error
+    if errors := _repeating_template_errors(
+            [id], when=when, deadline=deadline, completed=completed, canceled=canceled):
+        return errors[0]
     try:
         url = url_scheme.update_todo(
             id=id,
@@ -1016,6 +1043,8 @@ async def bulk_update_todos(
         return "No changes specified — pass at least one attribute (list, tags, when, …)."
 
     errors = [e for e in (_wrong_type_error(uid, 'to-do') for uid in ids) if e]
+    errors += _repeating_template_errors(
+        ids, when=when, deadline=deadline, completed=completed, canceled=canceled)
     if errors:
         return "Nothing was updated.\n" + "\n".join(errors)
 
@@ -1063,6 +1092,9 @@ async def update_project(
     """
     if error := _wrong_type_error(id, 'project'):
         return error
+    if errors := _repeating_template_errors(
+            [id], when=when, deadline=deadline, completed=completed, canceled=canceled):
+        return errors[0]
     try:
         url = url_scheme.update_project(
             id=id,
