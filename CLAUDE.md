@@ -12,8 +12,9 @@ uv sync --extra test   # plain `uv sync` removes pytest, so `uv run pytest` then
 # Run the MCP server (stdio transport, default)
 uv run things-mcp
 
-# Run with HTTP transport (THINGS_MCP_HOST / THINGS_MCP_PORT default to 127.0.0.1:8000; see .env.example)
-THINGS_MCP_TRANSPORT=http uv run things-mcp
+# Run with HTTP transport (requires a bearer token of at least 32 characters; THINGS_MCP_HOST / THINGS_MCP_PORT
+# default to 127.0.0.1:8000; see .env.example)
+THINGS_MCP_TRANSPORT=http THINGS_MCP_AUTH_TOKEN=<token> uv run things-mcp
 
 # Build the Claude Desktop .mcpb bundle (needs `npm install -g @anthropic-ai/mcpb`).
 # The bundle is only manifest.json plus a stub: it runs `uvx things-mcp`, so it uses the PyPI release, not local code.
@@ -66,6 +67,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
    - **conftest.py** - Pytest fixtures and mock data
    - **_helpers.py** - `tool_text()` reads the text channel from a `ToolResult` (or a plain-string result) so text assertions work across both return shapes
    - **test_url_scheme.py** - Tests for URL construction
+   - **test_http_auth.py** - Tests for HTTP bearer-token auth (incl. FastMCP's real Starlette app)
    - **test_formatters.py** - Tests for data formatting
    - **test_things_server.py** - Tests for server tools (incl. pagination + structured-content shape)
    - **test_tool_annotations.py** - Every tool has a title and the expected read/create/edit hints
@@ -85,6 +87,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
 - Formatters fetch related items (project, heading, area) through `_get`/`_safe_get` in `formatters.py`, not `things.get` directly. `_paginate_format` wraps each page in `lookup_cache()`, so a uuid is fetched once per tool call; the cache does not outlive the call.
 - Tasks from Someday projects are filtered out of Today, Upcoming, and Anytime views to match the Things UI behavior.
 - Pytest configuration in pyproject.toml (`asyncio_mode = "auto"`, so async tests need no marker)
+- Supports stdio (default) and HTTP transport modes. HTTP mode fails closed: `main()` installs `BearerTokenVerifier` from `THINGS_MCP_AUTH_TOKEN` and exits if the token is missing or shorter than 32 characters
 
 ## Things URL Scheme Authentication
 

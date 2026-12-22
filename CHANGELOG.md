@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- **HTTP Transport Requires a Bearer Token** (#76, by Willian Zhang): HTTP mode previously had no authentication, so any process or host that could reach the port could read and change the whole Things database. It now requires `THINGS_MCP_AUTH_TOKEN` (at least 32 characters), refuses to start without it, and rejects requests without a matching `Authorization: Bearer` header. The README example no longer binds to `0.0.0.0`. **Breaking for HTTP users**: set the token on the server and in your client.
+
 ### Features
 
 - **Move a Project to Another Area** (#55): `update_project` takes `area` and `area_id`, the Things URL scheme's `update-project` parameters for moving a project into an area.
