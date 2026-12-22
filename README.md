@@ -207,6 +207,9 @@ Returns both completed and canceled items; each item's `status` tells them apart
 ### get-tag-usage
 - `only_unused` (optional, default: false) - Return only tags that no item references (cleanup candidates)
 
+### Tags (all add and update tools)
+Things applies only tags that already exist. The other changes still go through, and the reply names any tags that were skipped. Create missing tags in Things first.
+
 ### update-todo (checklist & tags)
 `id` must be a to-do. For a project ID the tool returns an error that points to `update-project` instead of sending an update Things would ignore; headings can't be updated through the URL scheme at all.
 - `tags` - Replace all tags on the todo

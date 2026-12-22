@@ -8,6 +8,7 @@ from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
     bulk_update_todos, update_todo, update_project, get_anytime,
+    add_todo, add_project, update_area,
 )
 from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
@@ -571,6 +572,7 @@ async def test_bulk_update_todos_list_id_overrides_list_title(mocker, typed_item
 
 @pytest.mark.asyncio
 async def test_bulk_update_todos_complete_and_tag(mocker, typed_items):
+    mocker.patch('things.tags', return_value=[{'title': 'reviewed'}])
     mocker.patch('things.token', return_value='tok')
     mock_exec = mocker.patch('things_mcp.server.url_scheme.execute_url')
 
@@ -860,3 +862,39 @@ async def test_update_project_moves_to_area(mocker, typed_items):
     query = urllib.parse.parse_qs(urllib.parse.urlparse(mock_execute.call_args[0][0]).query)
     assert query["area-id"] == ["area-uuid"]
     assert query["area"] == ["Work"]
+
+
+# --- tags that don't exist in Things are reported -----------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, kwargs", [
+    (add_todo, {"title": "t", "tags": ["Work", "nope"]}),
+    (add_project, {"title": "t", "tags": ["Work", "nope"]}),
+    (update_todo, {"id": "u1", "tags": ["Work"], "add_tags": ["nope"]}),
+    (update_project, {"id": "p1", "tags": ["Work", "nope"]}),
+    (bulk_update_todos, {"ids": ["u1"], "add_tags": ["Work", "nope"]}),
+    (update_area, {"id": "a1", "tags": ["Work", "nope"]}),
+], ids=lambda v: getattr(v, "__name__", ""))
+async def test_write_tools_name_tags_things_will_skip(mocker, typed_items, tool, kwargs):
+    """The write still goes ahead, but the reply names the tags Things drops silently."""
+    mocker.patch('things.tags', return_value=[{'title': 'work'}])
+    mocker.patch('things.token', return_value='tok')
+    execute = mocker.patch('things_mcp.server.url_scheme.execute_url')
+    area = mocker.patch('things_mcp.server.url_scheme.update_area')
+
+    result = await tool(**kwargs)
+
+    assert result.endswith("Tags not applied because they don't exist in Things: nope. Create them in Things first.")
+    assert execute.call_count + area.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags_patch", [
+    {"return_value": [{'title': 'work'}]},
+    {"side_effect": OSError("unable to open database file")},
+], ids=["all-exist", "unreadable"])
+async def test_no_tag_note_when_tags_exist_or_cannot_be_read(mocker, tags_patch):
+    mocker.patch('things.tags', **tags_patch)
+    mocker.patch('things_mcp.server.url_scheme.execute_url')
+
+    assert await add_todo(title="t", tags=["Work"]) == "Created new todo: t"

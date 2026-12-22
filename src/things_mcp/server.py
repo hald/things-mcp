@@ -176,6 +176,27 @@ def _wrong_type_error(id: str, expected: str):
     return f"ID {id} is {article} {kind}, not a {expected}. Things' URL scheme can't update {article} {kind}."
 
 
+def _skipped_tags_note(*tag_lists):
+    """Return a sentence naming requested tags that Things will skip, or ''.
+
+    Things applies only tags that already exist and drops the rest without an
+    error. Case differences aren't reported, because the docs don't say whether
+    matching is case-sensitive. If the tags can't be read, nothing is reported.
+    """
+    # Tags are sent comma-separated, so "a,b" reaches Things as two tags.
+    requested = [t.strip() for tags in tag_lists for tag in tags or [] for t in tag.split(',') if t.strip()]
+    if not requested:
+        return ""
+    try:
+        existing = {t['title'].casefold() for t in things.tags()}
+    except Exception:
+        return ""
+    missing = [t for t in dict.fromkeys(requested) if t.casefold() not in existing]
+    if not missing:
+        return ""
+    return f". Tags not applied because they don't exist in Things: {', '.join(missing)}. Create them in Things first."
+
+
 def _drop_nested_duplicates(items, top_level_uuids):
     """Drop nested children that also appear at the top level of the same result.
 
@@ -681,7 +702,7 @@ async def add_todo(
             or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the todo (YYYY-MM-DD)
-        tags: Tags to apply to the todo
+        tags: Tags to apply to the todo. Only tags that already exist in Things are applied
         checklist_items: Checklist items to add
         list_id: ID of project/area to add to
         list_title: Title of project/area to add to
@@ -701,7 +722,7 @@ async def add_todo(
         heading_id=heading_id
     )
     url_scheme.execute_url(url)
-    return f"Created new todo: {title}"
+    return f"Created new todo: {title}" + _skipped_tags_note(tags)
 
 @mcp.tool(title="Create Area", annotations=_annotations("Create Area", CREATE))
 async def add_area(title: str) -> str:
@@ -741,7 +762,7 @@ async def update_area(id: str, title: str = None, tags: List[str] = None) -> str
         changed.append(f"title={title!r}")
     if tags is not None:
         changed.append(f"tags={tags}")
-    return f"Updated area {id}: {', '.join(changed)}"
+    return f"Updated area {id}: {', '.join(changed)}" + _skipped_tags_note(tags)
 
 @mcp.tool(title="Create Project", annotations=_annotations("Create Project", CREATE))
 async def add_project(
@@ -763,7 +784,7 @@ async def add_project(
             or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: Deadline for the project (YYYY-MM-DD)
-        tags: Tags to apply to the project
+        tags: Tags to apply to the project. Only tags that already exist in Things are applied
         area_id: ID of area to add to
         area_title: Title of area to add to
         todos: Initial todos to create in the project
@@ -779,7 +800,7 @@ async def add_project(
         todos=todos
     )
     url_scheme.execute_url(url)
-    return f"Created new project: {title}"
+    return f"Created new project: {title}" + _skipped_tags_note(tags)
 
 @mcp.tool(title="Edit To-Do", annotations=_annotations("Edit To-Do", EDIT))
 async def update_todo(
@@ -810,8 +831,8 @@ async def update_todo(
             or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
-        tags: New tags (replaces all existing tags)
-        add_tags: Tags to append without removing existing tags
+        tags: New tags (replaces all existing tags). Only tags that already exist in Things are applied
+        add_tags: Tags to append without removing existing tags. Only tags that already exist in Things are applied
         completed: Mark as completed
         canceled: Mark as canceled
         list: The title of a project or area to move the to-do into
@@ -847,7 +868,7 @@ async def update_todo(
     except url_scheme.AuthTokenUnavailable as e:
         return str(e)
     url_scheme.execute_url(url)
-    return f"Updated todo with ID: {id}"
+    return f"Updated todo with ID: {id}" + _skipped_tags_note(tags, add_tags)
 
 @mcp.tool(title="Edit To-Dos", annotations=_annotations("Edit To-Dos", EDIT))
 async def bulk_update_todos(
@@ -878,8 +899,8 @@ async def bulk_update_todos(
         ids: UUIDs of todos to update
         list: Project/area title to move all into
         list_id: Project/area UUID to move all into (takes precedence over list)
-        tags: Replace tags on all (existing tags removed)
-        add_tags: Append tags to all (existing tags preserved)
+        tags: Replace tags on all (existing tags removed). Only tags that already exist in Things are applied
+        add_tags: Append tags to all (existing tags preserved). Only tags that already exist in Things are applied
         when: Reschedule all (today, tomorrow, evening, anytime, someday, YYYY-MM-DD,
             or an English phrase such as "next tuesday" or "in 3 days")
         deadline: Set deadline on all (YYYY-MM-DD)
@@ -931,7 +952,7 @@ async def bulk_update_todos(
     ]
     url = url_scheme.json_command(payload, auth_token=token)
     url_scheme.execute_url(url)
-    return f"Submitted bulk update for {len(ids)} todos"
+    return f"Submitted bulk update for {len(ids)} todos" + _skipped_tags_note(tags, add_tags)
 
 @mcp.tool(title="Edit Project", annotations=_annotations("Edit Project", EDIT))
 async def update_project(
@@ -956,7 +977,7 @@ async def update_project(
             or an English phrase such as "next tuesday" or "in 3 days").
             Use YYYY-MM-DD@HH:MM format to add a reminder (e.g., 2024-01-15@14:30)
         deadline: New deadline (YYYY-MM-DD)
-        tags: New tags
+        tags: New tags. Only tags that already exist in Things are applied
         completed: Mark as completed
         canceled: Mark as canceled
         area: The title of an area to move the project into
@@ -980,7 +1001,7 @@ async def update_project(
     except url_scheme.AuthTokenUnavailable as e:
         return str(e)
     url_scheme.execute_url(url)
-    return f"Updated project with ID: {id}"
+    return f"Updated project with ID: {id}" + _skipped_tags_note(tags)
 
 @mcp.tool(title="Show Items", annotations=_annotations("Show Items", SHOW))
 async def show_item(
