@@ -1,7 +1,7 @@
 # Things MCP Server
 
 > [!IMPORTANT]
-> **Things now has an official MCP server.** Cultured Code [announced it](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/) as a public beta with Things 3.26. If you're setting up MCP for Things today, start there: [setup instructions](https://culturedcode.com/things/help/mcp/).
+> **Things now has an official MCP server.** Cultured Code [announced it](https://culturedcode.com/things/blog/2026/12/hi-there-mcp/) as a public beta with Things 3.26. If you're setting up MCP for Things today, start there: [setup instructions](https://culturedcode.com/things/help/mcp/). If you switch, remove this server from your AI app so it doesn't see two sets of Things tools.
 >
 > Version 0.9.0 is planned as the last feature release of this project. It still works, and you can keep using it while the official server is in beta. Thank you to everyone who contributed, reported issues, and used it over the last two years.
 
