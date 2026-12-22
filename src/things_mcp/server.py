@@ -266,18 +266,20 @@ def _skipped_tags_note(*tag_lists):
 
 
 def _drop_nested_duplicates(items, top_level_uuids):
-    """Drop nested children that also appear at the top level of the same result.
+    """Drop nested children that also appear higher up in the same result.
 
     things.py's list views (Anytime, Today) return a project's children both as
-    top-level rows and under the project's `items`. Only the nested copy goes;
-    a child that isn't listed at the top level stays nested. Modifies items in
-    place and returns it.
+    top-level rows and under the project's `items`, and a project's `items` hold
+    a to-do under a heading both directly and under the heading's `items`. Only
+    the deeper copy goes (the to-do keeps its `heading` field); a child listed
+    nowhere higher stays nested. Modifies items in place and returns it.
     """
     for item in items:
         children = item.get('items')
         if isinstance(children, list):
             item['items'] = [c for c in children if c.get('uuid') not in top_level_uuids]
-            _drop_nested_duplicates(item['items'], top_level_uuids)
+            _drop_nested_duplicates(
+                item['items'], top_level_uuids | {c.get('uuid') for c in item['items']})
     return items
 
 
@@ -582,7 +584,7 @@ async def get_projects(include_items: bool = False, limit: int = None, offset: i
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    projects = things.projects()
+    projects = things.projects(include_items=include_items)
     return _paginate_result(
         projects, lambda p: format_project(p, include_items),
         limit, offset, "No projects found"
@@ -600,7 +602,7 @@ async def get_areas(include_items: bool = False, limit: int = None, offset: int 
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    areas = things.areas()
+    areas = things.areas(include_items=include_items)
     return _paginate_result(
         areas, lambda a: format_area(a, include_items),
         limit, offset, "No areas found"
@@ -618,7 +620,7 @@ async def get_tags(include_items: bool = False, limit: int = None, offset: int =
     err = _validate_pagination(limit, offset)
     if err:
         return _error_result(err)
-    tags = things.tags()
+    tags = things.tags(include_items=include_items)
     return _paginate_result(
         tags, lambda t: format_tag(t, include_items),
         limit, offset, "No tags found"

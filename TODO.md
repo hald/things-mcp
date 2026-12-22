@@ -18,5 +18,4 @@ Found by comparing the code with the URL scheme (culturedcode.com/things/support
 
 ## Found in live testing, not done
 
-- **`include_items` doesn't reach the structured output of `get_projects`.** The option only changes the text channel: `things.projects()` is called without it, so `structured_content` never has the projects' to-dos. Check `get_areas` for the same gap.
 - **`get_anytime` can be too large for a client.** With no `limit` it returns everything. On a database with about 500 Anytime items that was 325,000 characters of structured content plus 197,000 of text. A default limit would fix it but changes results for existing users.

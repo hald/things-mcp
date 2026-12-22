@@ -384,7 +384,10 @@ area_id: "<UUID of Integration Test Area>"
 
 Then call `get_areas` with `include_items: true`.
 
-- [ ] The test project is listed under `[MCP-TEST] Integration Test Area - UPDATED`
+- [ ] The test project is listed under `[MCP-TEST] Integration Test Area - UPDATED`, in the structured item's `items` as well as in the text
+- [ ] `get_projects` with `include_items: true` has the test project's to-dos in its structured `items`, each once
+- [ ] **If the tag used in Phase 2.3 exists:** `get_tags` with `include_items: true` has the Full Featured Todo in that tag's structured `items`
+- [ ] Without `include_items`, none of the three tools returns `items`
 
 ### 4.10 Wrong or Unknown IDs Are Refused
 - [ ] `update_todo` with the test **project's** UUID and `title: "[MCP-TEST] SHOULD NOT APPEAR"` returns an error that points to `update_project`

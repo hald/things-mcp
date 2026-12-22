@@ -18,7 +18,8 @@ Cultured Code now has an [official MCP server for Things](https://culturedcode.c
 
 - **Updates No Longer Report False Success**: Things silently ignores some updates, and the tools answered "Updated" anyway. They now return an error, and send nothing, when the Things auth token is missing, when the ID doesn't exist or belongs to another kind of item, and when the ID is a repeating template and the change is to `when`, `deadline`, `completed` or `canceled`. If the database can't be read, the ID checks are skipped. ([#55][i55] / [#82][p82], thanks @willhains and @chrismessina)
 - **Skipped Tags Are Reported**: Things applies only tags that already exist. The add and update tools still make the other changes, and the reply now names the tags that were skipped. ([#82][p82], thanks @chrismessina)
-- **Project Children No Longer Listed Twice**: The structured output of the list tools drops the nested copy of a to-do that is also listed at the top level, so payloads are smaller. ([#61][i61] / [#82][p82], thanks @ggfevans and @chrismessina)
+- **`include_items` Reaches Structured Output**: `get_projects`, `get_areas` and `get_tags` put the items in the text only, so clients that show structured output, such as Claude Desktop, never got them. The text and the default output are unchanged.
+- **Project Children No Longer Listed Twice**: The structured output of the list tools drops the nested copy of a to-do that is also listed higher up, at the top level or directly under its project, so payloads are smaller. ([#61][i61] / [#82][p82], thanks @ggfevans and @chrismessina)
 - **Things URLs No Longer Go Through a Shell**: URLs are passed straight to `open -g`, and a failed call is no longer retried, which could create an item twice. ([#76][p76], thanks @Willian-Zhang)
 
 ### Documentation

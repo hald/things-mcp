@@ -8,7 +8,7 @@ from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
     bulk_update_todos, update_todo, update_project, get_anytime,
-    add_todo, add_project, update_area,
+    add_todo, add_project, update_area, get_projects, get_areas, get_tags,
 )
 from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
@@ -898,3 +898,60 @@ async def test_no_tag_note_when_tags_exist_or_cannot_be_read(mocker, tags_patch)
     mocker.patch('things_mcp.server.url_scheme.execute_url')
 
     assert await add_todo(title="t", tags=["Work"]) == "Created new todo: t"
+
+
+# --- include_items reaches the structured output ------------------------------
+
+INCLUDE_ITEMS_TOOLS = [(get_projects, 'things.projects'), (get_areas, 'things.areas'), (get_tags, 'things.tags')]
+
+
+def _mock_parent(mocker, source):
+    """Stub one things.py list call; like things.py, it adds `items` only when asked."""
+    def fetch(include_items=False, area=None):
+        if area:  # format_area looking up the area's projects for the text
+            return []
+        parent = {'uuid': 'parent', 'title': 'Parent'}
+        if include_items:
+            parent['items'] = [{'uuid': 'child', 'title': 'Child', 'type': 'to-do'}]
+        return [parent]
+    for name in ('things.projects', 'things.todos', 'things.tasks'):
+        mocker.patch(name, return_value=[])
+    mocker.patch(source, side_effect=fetch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, source", INCLUDE_ITEMS_TOOLS)
+async def test_include_items_is_in_structured_output(mocker, tool, source):
+    _mock_parent(mocker, source)
+
+    items = (await tool(include_items=True)).structured_content['items']
+
+    assert [c['uuid'] for c in items[0]['items']] == ['child']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, source", INCLUDE_ITEMS_TOOLS)
+async def test_items_are_left_out_by_default(mocker, tool, source):
+    _mock_parent(mocker, source)
+
+    items = (await tool()).structured_content['items']
+
+    assert items == [{'uuid': 'parent', 'title': 'Parent'}]
+
+
+@pytest.mark.asyncio
+async def test_todo_under_a_heading_is_listed_once(mocker):
+    """things.py returns it directly in the project's items and again under the heading."""
+    todo = {'uuid': 't1', 'title': 'Under heading', 'type': 'to-do', 'heading': 'h1'}
+    heading = {'uuid': 'h1', 'title': 'Heading', 'type': 'heading', 'items': [dict(todo)]}
+    project = {'uuid': 'p1', 'title': 'P', 'type': 'project', 'items': [todo, heading]}
+    mocker.patch('things.areas', return_value=[{'uuid': 'a1', 'title': 'A', 'items': [project]}])
+    mocker.patch('things.projects', return_value=[])
+    mocker.patch('things.todos', return_value=[])
+
+    area = (await get_areas(include_items=True)).structured_content['items'][0]
+
+    children = area['items'][0]['items']
+    assert [c['uuid'] for c in children] == ['t1', 'h1']
+    assert children[0]['heading'] == 'h1'
+    assert children[1]['items'] == []
