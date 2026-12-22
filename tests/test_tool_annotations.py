@@ -32,7 +32,7 @@ async def test_every_tool_has_a_title(tools):
 async def test_hints(tools):
     for name, tool in tools.items():
         a = tool.annotations
-        assert a.openWorldHint is False, name
-        assert a.readOnlyHint is (name in READ_ONLY), name
+        assert a.open_world_hint is False, name
+        assert a.read_only_hint is (name in READ_ONLY), name
         if name not in READ_ONLY:
-            assert a.destructiveHint is (name in EDITS), name
+            assert a.destructive_hint is (name in EDITS), name

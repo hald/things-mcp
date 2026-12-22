@@ -8,6 +8,7 @@
 
 ### Bug fixes
 
+- **Project Children No Longer Listed Twice in Structured Output** (#61): `get_anytime` and `get_today` returned a project's children both at the top level and again under the project's `items`. The nested copy is now dropped when the same child is listed at the top level, so `count`/`total` and the payload size are no longer inflated. A child that isn't listed at the top level stays nested.
 - **Updates No Longer Report False Success Without an Auth Token**: Things ignores `update` and `update-project` URLs that lack the auth token. `update_todo` and `update_project` used to send them anyway and report "Updated…". They now stop before sending and say how to enable the token, as `bulk_update_todos` already did. All three share one check, which also catches a token that can't be read at all, and one message. The bulk message no longer names a `THINGS_AUTH_TOKEN` setting that doesn't exist.
 
 ### Maintenance

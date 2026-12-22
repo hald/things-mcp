@@ -149,6 +149,22 @@ def _json_safe(items):
     return json.loads(json.dumps(items, default=str))
 
 
+def _drop_nested_duplicates(items, top_level_uuids):
+    """Drop nested children that also appear at the top level of the same result.
+
+    things.py's list views (Anytime, Today) return a project's children both as
+    top-level rows and under the project's `items`. Only the nested copy goes;
+    a child that isn't listed at the top level stays nested. Modifies items in
+    place and returns it.
+    """
+    for item in items:
+        children = item.get('items')
+        if isinstance(children, list):
+            item['items'] = [c for c in children if c.get('uuid') not in top_level_uuids]
+            _drop_nested_duplicates(item['items'], top_level_uuids)
+    return items
+
+
 def _paginate_format(items, formatter, limit, offset, empty_msg, separator="\n\n---\n\n"):
     """Format a list with optional limit/offset pagination.
 
@@ -185,8 +201,10 @@ def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n
     scrape the prose.
     """
     text = _paginate_format(items, formatter, limit, offset, empty_msg, separator)
-    total, page = _page_slice(items or [], limit, offset)
-    safe_items = _json_safe(page)
+    items = items or []
+    total, page = _page_slice(items, limit, offset)
+    top_level_uuids = {i.get('uuid') for i in items}
+    safe_items = _drop_nested_duplicates(_json_safe(page), top_level_uuids)
     structured = {
         "items": safe_items,
         "count": len(safe_items),

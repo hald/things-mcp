@@ -7,7 +7,7 @@ from tests._helpers import tool_text
 from things_mcp.server import (
     get_todos, get_today, get_inbox, search_todos, search_advanced,
     get_logbook, _parse_logbook_period, _today_fallback, get_tag_usage, get_recent,
-    bulk_update_todos, update_todo, update_project,
+    bulk_update_todos, update_todo, update_project, get_anytime,
 )
 from things_mcp.url_scheme import AUTH_TOKEN_UNAVAILABLE
 
@@ -89,6 +89,27 @@ async def test_lookup_cache_does_not_persist_between_calls(mocker):
     assert "Project: Old name" in first
     assert "Project: New name" in second
     assert mock_get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_structured_content_drops_nested_children_listed_at_top_level(mocker):
+    """Issue #61: a project's children appear once, at the top level, not again under items."""
+    child_a = {'uuid': 'c1', 'title': 'Child A', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    child_b = {'uuid': 'c2', 'title': 'Child B', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    hidden = {'uuid': 'c3', 'title': 'Not in this list', 'type': 'to-do', 'status': 'incomplete', 'project': 'p1'}
+    project = {'uuid': 'p1', 'title': 'Proj', 'type': 'project', 'status': 'incomplete',
+               'items': [dict(child_a), dict(child_b), dict(hidden)]}
+    mocker.patch('things.anytime', return_value=[project, child_a, child_b])
+    mocker.patch('things.projects', return_value=[])
+
+    result = await get_anytime()
+
+    items = result.structured_content["items"]
+    assert [i["uuid"] for i in items] == ['p1', 'c1', 'c2']
+    assert [c["uuid"] for c in items[0]["items"]] == ['c3']
+    assert result.structured_content["total"] == 3
+    # things.py's own dicts are not modified
+    assert len(project['items']) == 3
 
 
 @pytest.mark.asyncio
