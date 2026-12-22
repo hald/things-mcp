@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 import things
 from fastmcp import FastMCP
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from .formatters import format_todo, format_project, format_area, format_tag, format_heading, lookup_cache
 from . import url_scheme
 
@@ -159,7 +159,7 @@ def _paginate_result(items, formatter, limit, offset, empty_msg, separator="\n\n
     (channel 2) under structured_content.
 
     This is the pattern for opting a tool into structured output on FastMCP
-    3.x while preserving the nicely formatted text. The text is identical to
+    4.x while preserving the nicely formatted text. The text is identical to
     what _paginate_format produces; structured_content adds the raw item
     dicts plus pagination metadata so programmatic clients don't have to
     scrape the prose.

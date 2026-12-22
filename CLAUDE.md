@@ -42,7 +42,7 @@ All tests mock things.py and the shell/`osascript` calls, so they run without Th
 
 This is a Model Context Protocol (MCP) server that lets MCP clients read and write Things 3 data on macOS.
 
-1. **src/things_mcp/server.py** - Main MCP server implementation using FastMCP (3.x)
+1. **src/things_mcp/server.py** - Main MCP server implementation using FastMCP (4.x)
    - Defines all MCP tools for interacting with Things
    - List views (inbox, today, upcoming, etc.)
    - CRUD operations for todos/projects/areas (Areas have create/read/update only: there is no delete tool, by design)
@@ -76,7 +76,7 @@ This is a Model Context Protocol (MCP) server that lets MCP clients read and wri
 
 - Uses things.py library for reading Things SQLite database
 - Write operations use the Things URL scheme API, except Area create/update which use AppleScript (`osascript`)
-- FastMCP (3.x) provides the MCP protocol implementation
+- FastMCP (4.x) provides the MCP protocol implementation. `ToolResult` is imported from `fastmcp.tools` (the 3.x path `fastmcp.tools.tool` no longer exists).
 - Read tools return a `ToolResult` (human-readable text + `structured_content`), and their error paths return one too, via `_error_result` (`structured_content` is `{"error": msg}`). Write tools and `get_tag_usage` return plain strings.
 - `_validate_pagination` checks `limit`/`offset` before a read tool runs.
 - Formatters fetch related items (project, heading, area) through `_get`/`_safe_get` in `formatters.py`, not `things.get` directly. `_paginate_format` wraps each page in `lookup_cache()`, so a uuid is fetched once per tool call; the cache does not outlive the call.

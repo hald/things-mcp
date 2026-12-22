@@ -19,7 +19,7 @@ classifiers = [
 ]
 dependencies = [
     "httpx>=0.28.1",
-    "fastmcp>=3.0.0,<4",
+    "fastmcp>=4.2.10,<5",
     "things-py>=0.0.15",
 ]
 

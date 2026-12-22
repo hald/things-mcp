@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Maintenance
+
+- **FastMCP 4.x**: Upgraded from FastMCP 3.4 to 4.2.10 (`fastmcp>=4.2.10,<5`). The only code change is the `ToolResult` import, which moved from `fastmcp.tools.tool` to `fastmcp.tools`. Tool names, descriptions and output are unchanged, checked over stdio and HTTP with a real MCP client. Tool input schemas no longer list `"default": null` for optional parameters; which parameters are required is unchanged. FastMCP 4 negotiates the protocol version per connection, so clients on the older protocol still connect.
+- **Fewer database queries**: `get_logbook` asks things.py only for tasks completed inside the window instead of reading the whole Logbook. `get_tag_usage` counts tags from one query instead of two per tag. List tools look up each shared project, heading and area once per call. Output is unchanged.
+
 ## v0.8.2 - 2026-10-25
 
 ### Bug fixes
