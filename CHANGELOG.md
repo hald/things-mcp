@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.0 - Unreleased
+## v0.9.0 - 2026-12-22
 
 Cultured Code now has an [official MCP server for Things](https://culturedcode.com/things/help/mcp/), in public beta since Things 3.26. This is planned as the last feature release of things-mcp. It collects the open contributions, with thanks to everyone who sent them.
 
